@@ -30,6 +30,13 @@ func applyDrawingCommand(blocks *[]ir.Block, command DocumentCommand) error {
 			if command.Image.ID == "" {
 				command.Image.ID = rand.Text()
 			}
+			if props := command.Image.Drawing; props != nil {
+				props.ParaID = ""
+				props.ID = 0
+				props.ExplicitZeroID = false
+				props.AnchorID = ""
+				props.EditID = ""
+			}
 			drawing = command.Image
 		} else {
 			if command.Shape == nil {
@@ -63,6 +70,18 @@ func applyDrawingCommand(blocks *[]ir.Block, command DocumentCommand) error {
 	case "drawing.layout":
 		if command.Drawing == nil {
 			return errors.New("a drawing layout is required")
+		}
+		if shape, ok := (*parent)[index].(*ir.Shape); ok && shape.Fallback != nil {
+			return errors.New("cannot change layout of a legacy text box fallback")
+		}
+		if image, ok := (*parent)[index].(*ir.Image); ok && image.Drawing != nil {
+			if command.Drawing.Width != nil || command.Drawing.Height != nil {
+				image.Drawing.TransformWidth = ""
+				image.Drawing.TransformHeight = ""
+			}
+			if command.Drawing.Alt != nil && image.Drawing.PictureDescription == image.Alt {
+				image.Drawing.PictureDescription = *command.Drawing.Alt
+			}
 		}
 		if command.Drawing.Data != nil || command.Drawing.Format != nil {
 			image, ok := (*parent)[index].(*ir.Image)

@@ -121,6 +121,10 @@ func (attrs *ParaAttrs) UnmarshalJSON(content []byte) error {
 func (base ParaAttrs) Overlay(override ParaAttrs) ParaAttrs {
 	if override.AlignmentSpecified() {
 		base.SetAlignment(override.Align)
+		base.LogicalAlignment = override.LogicalAlignment
+	}
+	if override.WidowControl != nil {
+		base.WidowControl = override.WidowControl
 	}
 	if override.SpacingSpecified() {
 		base.SetSpacing(override.Spacing)

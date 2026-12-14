@@ -37,6 +37,45 @@ func Parse(input []byte) (*ir.Document, error) {
 	}
 
 	doc := ir.NewDocument()
+	for _, f := range r.File {
+		if strings.HasPrefix(f.Name, "customXml/") && !f.FileInfo().IsDir() {
+			data, e := readEntry(r, f.Name)
+			if e != nil {
+				return nil, e
+			}
+			if doc.CustomXML == nil {
+				doc.CustomXML = map[string][]byte{}
+			}
+			doc.CustomXML[f.Name] = data
+		}
+	}
+	if content, err := readOptionalEntry(r, "word/comments.xml"); err != nil {
+		return nil, err
+	} else if len(content) > 0 {
+		var source struct {
+			Comments []struct {
+				ID         string         `xml:"id,attr"`
+				Author     string         `xml:"author,attr"`
+				Initials   string         `xml:"initials,attr"`
+				Date       string         `xml:"date,attr"`
+				Paragraphs []xmlParagraph `xml:"p"`
+			} `xml:"comment"`
+		}
+		if err := xml.Unmarshal(content, &source); err != nil {
+			return nil, err
+		}
+		ctx := &parseCtx{idPrefix: "comment-"}
+		for _, item := range source.Comments {
+			comment := ir.Comment{ID: item.ID, Author: item.Author, Initials: item.Initials, Date: item.Date}
+			for _, p := range item.Paragraphs {
+				comment.Paragraphs = append(comment.Paragraphs, convertParagraph(p, ctx.nextParaID(), ctx))
+			}
+			doc.Comments = append(doc.Comments, comment)
+		}
+	}
+	if err := parseThreads(r, doc); err != nil {
+		return nil, err
+	}
 	styleNumbering := make(map[string]*ir.NumberingRef)
 	if coreXML, coreErr := readOptionalEntry(r, "docProps/core.xml"); coreErr != nil {
 		return nil, coreErr
@@ -62,25 +101,62 @@ func Parse(input []byte) (*ir.Document, error) {
 		}
 	}
 	doc.Sections = doc.Sections[:0]
-	footnotes := make(map[string]ir.Footnote)
-	if footnotesXML, footnotesErr := readOptionalEntry(r, "word/footnotes.xml"); footnotesErr != nil {
-		return nil, footnotesErr
-	} else if len(footnotesXML) > 0 {
-		noteImages, noteLinks, resourceErr := readPartResources(r, "word/footnotes.xml")
-		if resourceErr != nil {
-			return nil, resourceErr
-		}
-		footnotes, err = parseFootnotes(footnotesXML, &parseCtx{images: noteImages, hyperlinks: noteLinks})
+	notes := map[string]map[string]ir.Footnote{}
+	for _, name := range []string{"footnote", "endnote"} {
+		part := "word/" + name + "s.xml"
+		content, err := readOptionalEntry(r, part)
 		if err != nil {
-			return nil, fmt.Errorf("ooxml: parse footnotes: %w", err)
+			return nil, err
+		}
+		if len(content) == 0 {
+			continue
+		}
+		images, links, err := readPartResources(r, part)
+		if err != nil {
+			return nil, err
+		}
+		notes[name], err = parseNotes(content, doc, name, &parseCtx{images: images, hyperlinks: links, idPrefix: name + "-"})
+		if err != nil {
+			return nil, fmt.Errorf("ooxml: parse %ss: %w", name, err)
 		}
 	}
 	images, hyperlinks, headers, footers, err := readRelationships(r)
 	if err != nil {
 		return nil, err
 	}
-	if err := parseDocument(docXML, doc, images, hyperlinks, headers, footers, styleNumbering, footnotes); err != nil {
+	if err := parseDocument(docXML, doc, images, hyperlinks, headers, footers, styleNumbering, notes); err != nil {
 		return nil, err
+	}
+	var printerTargets map[string]string
+	for i := range doc.Sections {
+		props := &doc.Sections[i].Properties
+		if props.Printer == "" {
+			continue
+		}
+		if printerTargets == nil {
+			data, e := readEntry(r, "word/_rels/document.xml.rels")
+			if e != nil {
+				return nil, e
+			}
+			var rels xmlRelationships
+			if e = xml.Unmarshal(data, &rels); e != nil {
+				return nil, e
+			}
+			printerTargets = map[string]string{}
+			for _, rel := range rels.Relationships {
+				if strings.HasSuffix(rel.Type, "/printerSettings") {
+					printerTargets[rel.ID] = rel.Target
+				}
+			}
+			doc.PrinterSettings = map[string][]byte{}
+		}
+		props.Printer = printerTargets[props.Printer]
+		if props.Printer != "" && doc.PrinterSettings[props.Printer] == nil {
+			doc.PrinterSettings[props.Printer], err = readEntry(r, "word/"+props.Printer)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	if len(doc.Sections) == 0 {
 		doc.Sections = append(doc.Sections, ir.Section{})
@@ -102,40 +178,41 @@ func Parse(input []byte) (*ir.Document, error) {
 	return doc, nil
 }
 
-type xmlFootnotes struct {
-	Notes []xmlFootnote `xml:"footnote"`
+type xmlNotes struct {
+	Notes []xmlNote `xml:",any"`
 }
 
-type xmlFootnote struct {
-	ID         string         `xml:"id,attr"`
-	Type       string         `xml:"type,attr"`
-	Paragraphs []xmlParagraph `xml:"p"`
-	Content    string         `xml:",innerxml"`
+type xmlNote struct {
+	ID      string `xml:"id,attr"`
+	Type    string `xml:"type,attr"`
+	Content string `xml:",innerxml"`
 }
 
-func parseFootnotes(content []byte, resources ...*parseCtx) (map[string]ir.Footnote, error) {
-	var source xmlFootnotes
+func parseNotes(content []byte, doc *ir.Document, element string, context *parseCtx) (map[string]ir.Footnote, error) {
+	var source xmlNotes
 	if err := xml.Unmarshal(content, &source); err != nil {
 		return nil, err
 	}
 	result := make(map[string]ir.Footnote)
-	context := &parseCtx{}
-	if len(resources) > 0 {
-		context = resources[0]
-	}
 	for _, note := range source.Notes {
-		if note.Type != "" || note.ID == "" {
+		if note.ID == "" {
 			continue
 		}
 		footnote := ir.Footnote{ID: note.ID}
-		decoder := xml.NewDecoder(strings.NewReader(`<w:footnote xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` + note.Content + `</w:footnote>`))
-		if err := advanceToNS(decoder, wNS, "footnote"); err != nil {
+		decoder := xml.NewDecoder(strings.NewReader(`<w:` + element + ` xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` + note.Content + `</w:` + element + `>`))
+		if err := advanceToNS(decoder, wNS, element); err != nil {
 			return nil, err
 		}
-		if err := parseBlocks(decoder, "footnote", &footnote.Blocks, context); err != nil {
+		if err := parseBlocks(decoder, element, &footnote.Blocks, context); err != nil {
 			return nil, err
 		}
-		result[note.ID] = footnote
+		if note.Type == "separator" || note.Type == "continuationSeparator" {
+			doc.NoteSeparators = append(doc.NoteSeparators, ir.NoteSeparator{Type: note.Type, Endnote: element == "endnote", Note: footnote})
+		} else if note.Type == "" || note.Type == "normal" {
+			result[note.ID] = footnote
+		} else {
+			doc.UnsupportedDOCX = append(doc.UnsupportedDOCX, element+"s")
+		}
 	}
 	return result, nil
 }

@@ -39,9 +39,7 @@ func applyTableFormat(table *ir.Table, format *TableFormat) error {
 	if format.ColumnWidths != nil {
 		count := 0
 		if len(table.Rows) > 0 {
-			for _, cell := range table.Rows[0].Cells {
-				count += max(1, cell.ColSpan)
-			}
+			count = tableColumnCount(table.Rows[0])
 		}
 		if len(*format.ColumnWidths) != count {
 			return errors.New("provide one width for each table column")

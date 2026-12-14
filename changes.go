@@ -222,12 +222,13 @@ func resolveChangedRows(blocks *[]ir.Block, id int, accept bool) bool {
 	for _, block := range *blocks {
 		switch value := block.(type) {
 		case *ir.Table:
-			var rows []ir.TableRow
-			for _, row := range value.Rows {
+			for i := 0; i < len(value.Rows); {
+				row := &value.Rows[i]
 				if row.Change != nil && row.Change.ID == id {
 					found = true
 					keep := accept && row.Change.Type == "insert" || !accept && row.Change.Type == "delete"
 					if !keep {
+						deleteTableRow(value, i)
 						continue
 					}
 					row.Change = nil
@@ -237,10 +238,9 @@ func resolveChangedRows(blocks *[]ir.Block, id int, accept bool) bool {
 						found = true
 					}
 				}
-				rows = append(rows, row)
+				i++
 			}
-			value.Rows = rows
-			if len(rows) == 0 {
+			if len(value.Rows) == 0 {
 				continue
 			}
 		case *ir.Shape:

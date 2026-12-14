@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.5] - 2026-12-14
+
+### Added
+- Comment preservation and authoring commands for adding, replying, resolving, reopening, editing and deleting comments, including threaded replies
+- Editable content controls with their properties, locks and data bindings
+- Field insertion and update for PAGE, NUMPAGES, DATE, REF, HYPERLINK and TOC
+- Endnotes, symbols, right to left flags, numbering overrides and full width, circled, kana and empty numbering formats
+- Row and column insertion and deletion in tables with merged cells
+- Open-time structural comparison that keeps a document read-only when an unedited save would change it
+
+### Fixed
+- Paragraph insertion applies the requested paragraph style
+- Hidden text, page number restarts, hyperlink tooltips and paragraph identifiers survive saving
+- Comment anchors, bookmarks and endnote references keep their positions through edits
+- Section properties and drawing metadata export in a stable, schema-valid order
+
 ## [0.1.0-alpha.4] - 2026-11-05
 
 ### Added

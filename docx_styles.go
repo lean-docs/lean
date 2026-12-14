@@ -100,7 +100,7 @@ func inspectRichContent(document *ir.Document, report *FidelityReport) {
 							report.addUnsupported("field-structure")
 						}
 					}
-					for _, note := range value.Footnotes {
+					for _, note := range slices.Concat(value.Footnotes, value.Endnotes) {
 						walk(note.Blocks)
 					}
 				case *ir.Table:

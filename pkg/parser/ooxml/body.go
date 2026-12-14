@@ -18,19 +18,30 @@ import (
 // ---------------------------------------------------------------------------
 
 type xmlParagraph struct {
+	ParaID    string        `xml:"-"`
 	Props     *xmlParaProps `xml:"pPr"`
 	Runs      []xmlRun      `xml:"r"`
 	Bookmarks []xmlBookmark `xml:"-"`
 }
 
 type xmlBookmark struct {
-	Offset int    `xml:"-"`
-	End    bool   `xml:"-"`
-	ID     string `xml:"id,attr"`
-	Name   string `xml:"name,attr"`
+	Tooltip, History string `xml:"-"`
+	MarkersBefore    int    `xml:"-"`
+	NotesBefore      int    `xml:"-"`
+	HyperlinkID      string `xml:"-"`
+	HyperlinkAnchor  string `xml:"-"`
+	Offset           int    `xml:"-"`
+	End              bool   `xml:"-"`
+	ID               string `xml:"id,attr"`
+	Name             string `xml:"name,attr"`
 }
 
 func (paragraph *xmlParagraph) UnmarshalXML(decoder *xml.Decoder, start xml.StartElement) error {
+	for _, a := range start.Attr {
+		if a.Name.Local == "paraId" {
+			paragraph.ParaID = a.Value
+		}
+	}
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -50,6 +61,8 @@ func (paragraph *xmlParagraph) UnmarshalXML(decoder *xml.Decoder, start xml.Star
 				if err := decoder.DecodeElement(&run, &element); err != nil {
 					return err
 				}
+				paragraph.Runs = append(paragraph.Runs, run.Earlier...)
+				run.Earlier = nil
 				paragraph.Runs = append(paragraph.Runs, run)
 			case "ins", "del":
 				var change struct {
@@ -70,37 +83,92 @@ func (paragraph *xmlParagraph) UnmarshalXML(decoder *xml.Decoder, start xml.Star
 					paragraph.Runs = append(paragraph.Runs, run)
 				}
 			case "hyperlink":
-				var hyperlink xmlHyperlink
+				var hyperlink xmlParagraph
 				if err := decoder.DecodeElement(&hyperlink, &element); err != nil {
 					return err
 				}
+				var id, anchor, tooltip, history string
+				for _, attr := range element.Attr {
+					switch attr.Name.Local {
+					case "id":
+						id = attr.Value
+					case "anchor":
+						anchor = attr.Value
+					case "tooltip":
+						tooltip = attr.Value
+					case "history":
+						history = attr.Value
+					}
+				}
 				for index := range hyperlink.Runs {
-					hyperlink.Runs[index].HyperlinkID = hyperlink.ID
-					hyperlink.Runs[index].HyperlinkAnchor = hyperlink.Anchor
+					hyperlink.Runs[index].Tooltip = tooltip
+					hyperlink.Runs[index].History = history
+					hyperlink.Runs[index].HyperlinkID = id
+					hyperlink.Runs[index].HyperlinkAnchor = anchor
+				}
+				for _, bookmark := range hyperlink.Bookmarks {
+					bookmark.Tooltip = tooltip
+					bookmark.History = history
+					bookmark.HyperlinkID = id
+					bookmark.HyperlinkAnchor = anchor
+					bookmark.Offset += paragraph.length()
+					paragraph.Bookmarks = append(paragraph.Bookmarks, bookmark)
 				}
 				paragraph.Runs = append(paragraph.Runs, hyperlink.Runs...)
-			case "fldSimple":
-				var field struct {
-					Instruction string   `xml:"instr,attr"`
-					Runs        []xmlRun `xml:"r"`
+			case "sdt":
+				var x xmlControl
+				if e := decoder.DecodeElement(&x, &element); e != nil {
+					return e
 				}
+				var inner xmlParagraph
+				if e := xml.Unmarshal([]byte("<w:sdtContent>"+x.Content.Raw+"</w:sdtContent>"), &inner); e != nil {
+					return e
+				}
+				paragraph.Runs = append(paragraph.Runs, xmlRun{Control: x.model()})
+				paragraph.Runs = append(paragraph.Runs, inner.Runs...)
+				paragraph.Runs = append(paragraph.Runs, xmlRun{ControlEnd: true})
+			case "fldSimple":
+				var field xmlParagraph
 				if err := decoder.DecodeElement(&field, &element); err != nil {
 					return err
 				}
-				paragraph.Runs = append(paragraph.Runs, xmlRun{Field: &ir.FieldElement{Type: "begin"}}, xmlRun{Field: &ir.FieldElement{Type: "instruction", Instruction: field.Instruction}}, xmlRun{Field: &ir.FieldElement{Type: "separate"}})
+				begin := &ir.FieldElement{Type: "begin", Simple: true}
+				for _, a := range element.Attr {
+					switch a.Name.Local {
+					case "instr":
+						begin.Instruction = a.Value
+					case "dirty":
+						begin.Dirty = toggleOn(&xmlToggle{Val: a.Value})
+					case "fldLock":
+						begin.Locked = toggleOn(&xmlToggle{Val: a.Value})
+					}
+				}
+				paragraph.Runs = append(paragraph.Runs, xmlRun{Field: begin})
 				paragraph.Runs = append(paragraph.Runs, field.Runs...)
-				paragraph.Runs = append(paragraph.Runs, xmlRun{Field: &ir.FieldElement{Type: "end"}})
+				paragraph.Runs = append(paragraph.Runs, xmlRun{Field: &ir.FieldElement{Type: "end", Simple: true}})
+			case "commentRangeStart", "commentRangeEnd":
+				var id xmlIDAttr
+				if err := decoder.DecodeElement(&id, &element); err != nil {
+					return err
+				}
+				paragraph.Runs = append(paragraph.Runs, xmlRun{Comment: &ir.CommentMarker{Type: element.Name.Local, ID: id.ID}})
 			case "bookmarkStart", "bookmarkEnd":
 				var bookmark xmlBookmark
 				if err := decoder.DecodeElement(&bookmark, &element); err != nil {
 					return err
 				}
 				bookmark.End = element.Name.Local == "bookmarkEnd"
-				for _, run := range paragraph.Runs {
-					for _, text := range run.Text {
-						bookmark.Offset += len(utf16.Encode([]rune(text.Value)))
+				bookmark.Offset = paragraph.length()
+				for i := len(paragraph.Runs) - 1; i >= 0; i-- {
+					r := paragraph.Runs[i]
+					if len(r.Text)+len(r.Breaks) > 0 {
+						break
 					}
-					bookmark.Offset += len(run.Breaks)
+					if r.NoteReference != nil {
+						bookmark.NotesBefore++
+					} else if r.Control != nil || r.ControlEnd || r.Field != nil || r.Comment != nil {
+						bookmark.MarkersBefore++
+					}
 				}
 				paragraph.Bookmarks = append(paragraph.Bookmarks, bookmark)
 			default:
@@ -116,13 +184,21 @@ func (paragraph *xmlParagraph) UnmarshalXML(decoder *xml.Decoder, start xml.Star
 	}
 }
 
-type xmlHyperlink struct {
-	ID     string   `xml:"id,attr"`
-	Anchor string   `xml:"anchor,attr"`
-	Runs   []xmlRun `xml:"r"`
+func (paragraph *xmlParagraph) length() int {
+	offset := 0
+	for _, run := range paragraph.Runs {
+		for _, text := range run.Text {
+			offset += len(utf16.Encode([]rune(text.Value)))
+		}
+		offset += len(run.Breaks)
+	}
+	return offset
 }
 
 type xmlParaProps struct {
+	Widow           *xmlToggle       `xml:"widowControl"`
+	Mark            *xmlRunProps     `xml:"rPr"`
+	Frame           *ir.Frame        `xml:"framePr"`
 	Style           *xmlValAttr      `xml:"pStyle"`
 	Numbering       *xmlNumPr        `xml:"numPr"`
 	Align           *xmlValAttr      `xml:"jc"`
@@ -152,6 +228,9 @@ type xmlSpacing struct {
 }
 
 type xmlIndent struct {
+	Start     string `xml:"start,attr"`
+	End       string `xml:"end,attr"`
+	LeftChars string `xml:"leftChars,attr"`
 	Left      string `xml:"left,attr"`
 	Right     string `xml:"right,attr"`
 	FirstLine string `xml:"firstLine,attr"`
@@ -169,46 +248,62 @@ type xmlTab struct {
 }
 
 type xmlRun struct {
-	Change            *ir.Change       `xml:"-"`
-	WatermarkImageID  string           `xml:"-"`
-	WatermarkImageAlt string           `xml:"-"`
-	Watermark         *ir.Watermark    `xml:"-"`
-	LegacyDrawing     bool             `xml:"-"`
-	Field             *ir.FieldElement `xml:"-"`
-	DrawingOffsets    []int            `xml:"-"`
-	Props             *xmlRunProps     `xml:"rPr"`
-	Text              []xmlText        `xml:"t"`
-	Breaks            []xmlBreak       `xml:"br"`
-	Drawings          []xmlDrawing     `xml:"drawing"`
-	FootnoteReference *xmlIDAttr       `xml:"footnoteReference"`
-	HyperlinkID       string           `xml:"-"`
-	HyperlinkAnchor   string           `xml:"-"`
+	TextBox           *ir.LegacyTextBox  `xml:"-"`
+	Tooltip, History  string             `xml:"-"`
+	Control           *ir.ContentControl `xml:"-"`
+	ControlEnd        bool               `xml:"-"`
+	Earlier           []xmlRun           `xml:"-"`
+	Comment           *ir.CommentMarker  `xml:"-"`
+	Symbol            *ir.Symbol         `xml:"-"`
+	Change            *ir.Change         `xml:"-"`
+	WatermarkImageID  string             `xml:"-"`
+	WatermarkImageAlt string             `xml:"-"`
+	Watermark         *ir.Watermark      `xml:"-"`
+	LegacyDrawing     bool               `xml:"-"`
+	Field             *ir.FieldElement   `xml:"-"`
+	DrawingOffsets    []int              `xml:"-"`
+	Props             *xmlRunProps       `xml:"rPr"`
+	Text              []xmlText          `xml:"t"`
+	Breaks            []xmlBreak         `xml:"br"`
+	Drawings          []xmlDrawing       `xml:"drawing"`
+	NoteReference     *xmlIDAttr         `xml:"-"`
+	NoteType          string             `xml:"-"`
+	NoteMarker        string             `xml:"-"`
+	HyperlinkID       string             `xml:"-"`
+	HyperlinkAnchor   string             `xml:"-"`
 }
 
 type xmlDrawing struct {
-	Inline *xmlDrawingContainer `xml:"inline"`
-	Anchor *xmlDrawingContainer `xml:"anchor"`
+	Fallback  *ir.LegacyTextBox    `xml:"-"`
+	Alternate bool                 `xml:"-"`
+	Inline    *xmlDrawingContainer `xml:"inline"`
+	Anchor    *xmlDrawingContainer `xml:"anchor"`
 }
 
 type xmlDrawingContainer struct {
-	DistanceTop    string          `xml:"distT,attr"`
-	DistanceBottom string          `xml:"distB,attr"`
-	DistanceLeft   string          `xml:"distL,attr"`
-	DistanceRight  string          `xml:"distR,attr"`
-	Behind         string          `xml:"behindDoc,attr"`
-	Overlap        string          `xml:"allowOverlap,attr"`
-	InCell         string          `xml:"layoutInCell,attr"`
-	ZOrder         uint32          `xml:"relativeHeight,attr"`
-	PositionV      *xmlPosition    `xml:"positionV"`
-	WrapNone       *struct{}       `xml:"wrapNone"`
-	WrapTopBottom  *struct{}       `xml:"wrapTopAndBottom"`
-	Extent         *xmlExtent      `xml:"extent"`
-	DocPr          *xmlDocPr       `xml:"docPr"`
-	PositionH      *xmlPosition    `xml:"positionH"`
-	WrapSquare     *xmlDrawingWrap `xml:"wrapSquare"`
-	WrapTight      *xmlDrawingWrap `xml:"wrapTight"`
-	WrapThrough    *xmlDrawingWrap `xml:"wrapThrough"`
-	Graphic        xmlGraphic      `xml:"graphic"`
+	AnchorID       string            `xml:"anchorId,attr"`
+	EditID         string            `xml:"editId,attr"`
+	Effect         *ir.DrawingEffect `xml:"effectExtent"`
+	Simple         xmlDrawingPoint   `xml:"simplePos"`
+	Frame          *struct{}         `xml:"cNvGraphicFramePr"`
+	DistanceTop    string            `xml:"distT,attr"`
+	DistanceBottom string            `xml:"distB,attr"`
+	DistanceLeft   string            `xml:"distL,attr"`
+	DistanceRight  string            `xml:"distR,attr"`
+	Behind         string            `xml:"behindDoc,attr"`
+	Overlap        string            `xml:"allowOverlap,attr"`
+	InCell         string            `xml:"layoutInCell,attr"`
+	ZOrder         uint32            `xml:"relativeHeight,attr"`
+	PositionV      *xmlPosition      `xml:"positionV"`
+	WrapNone       *struct{}         `xml:"wrapNone"`
+	WrapTopBottom  *struct{}         `xml:"wrapTopAndBottom"`
+	Extent         *xmlExtent        `xml:"extent"`
+	DocPr          *xmlDocPr         `xml:"docPr"`
+	PositionH      *xmlPosition      `xml:"positionH"`
+	WrapSquare     *xmlDrawingWrap   `xml:"wrapSquare"`
+	WrapTight      *xmlDrawingWrap   `xml:"wrapTight"`
+	WrapThrough    *xmlDrawingWrap   `xml:"wrapThrough"`
+	Graphic        xmlGraphic        `xml:"graphic"`
 }
 
 type xmlPosition struct {
@@ -237,8 +332,11 @@ type xmlExtent struct {
 }
 
 type xmlDocPr struct {
-	Name        string `xml:"name,attr"`
-	Description string `xml:"descr,attr"`
+	ID          string  `xml:"id,attr"`
+	Name        string  `xml:"name,attr"`
+	Description *string `xml:"descr,attr"`
+	Title       *string `xml:"title,attr"`
+	Hidden      *string `xml:"hidden,attr"`
 }
 
 type xmlGraphic struct {
@@ -251,6 +349,7 @@ type xmlGraphicData struct {
 }
 
 type xmlPicture struct {
+	Name       xmlDocPr              `xml:"nvPicPr>cNvPr"`
 	Properties *xmlPictureProperties `xml:"spPr"`
 	BlipFill   xmlBlipFill           `xml:"blipFill"`
 }
@@ -259,9 +358,10 @@ type xmlPictureProperties struct {
 	Transform *xmlPictureTransform `xml:"xfrm"`
 }
 type xmlPictureTransform struct {
-	Rotation string `xml:"rot,attr"`
-	FlipH    string `xml:"flipH,attr"`
-	FlipV    string `xml:"flipV,attr"`
+	Extent   *xmlExtent `xml:"ext"`
+	Rotation string     `xml:"rot,attr"`
+	FlipH    string     `xml:"flipH,attr"`
+	FlipV    string     `xml:"flipV,attr"`
 }
 type xmlCrop struct {
 	Left   string `xml:"l,attr"`
@@ -275,7 +375,9 @@ type xmlBlipFill struct {
 }
 
 type xmlBlip struct {
-	Embed string `xml:"embed,attr"`
+	Compression string      `xml:"cstate,attr"`
+	DPI         *xmlValAttr `xml:"extLst>ext>useLocalDpi"`
+	Embed       string      `xml:"embed,attr"`
 }
 
 type xmlBreak struct {
@@ -295,6 +397,17 @@ type xmlRunPropertiesChange struct {
 }
 
 type xmlRunProps struct {
+	Vanish         *xmlToggle  `xml:"vanish"`
+	NoProof        *xmlToggle  `xml:"noProof"`
+	WebHidden      *xmlToggle  `xml:"webHidden"`
+	BoldCS         *xmlToggle  `xml:"bCs"`
+	ItalicCS       *xmlToggle  `xml:"iCs"`
+	SizeCS         *xmlValAttr `xml:"szCs"`
+	AlternateFonts *struct {
+		Choice   *xmlRunFonts `xml:"Choice>rFonts"`
+		Fallback *xmlRunFonts `xml:"Fallback>rFonts"`
+	} `xml:"AlternateContent"`
+	RTL       *xmlToggle              `xml:"rtl"`
 	Change    *xmlRunPropertiesChange `xml:"rPrChange"`
 	Shading   *xmlShading             `xml:"shd"`
 	Style     *xmlValAttr             `xml:"rStyle"`
@@ -306,7 +419,7 @@ type xmlRunProps struct {
 	AllCaps   *xmlToggle              `xml:"caps"`
 	Vert      *xmlValAttr             `xml:"vertAlign"`
 	Size      *xmlValAttr             `xml:"sz"`
-	Fonts     *xmlRunFonts            `xml:"rFonts"`
+	Fonts     *ir.RunFonts            `xml:"rFonts"`
 	Color     *xmlValAttr             `xml:"color"`
 	Highlight *xmlValAttr             `xml:"highlight"`
 	Spacing   *xmlValAttr             `xml:"spacing"`
@@ -326,6 +439,8 @@ type xmlIDAttr struct {
 }
 
 type xmlRunFonts struct {
+	Hint     string `xml:"hint,attr"`
+	CS       string `xml:"cs,attr"`
 	ASCII    string `xml:"ascii,attr"`
 	HAnsi    string `xml:"hAnsi,attr"`
 	EastAsia string `xml:"eastAsia,attr"`
@@ -333,20 +448,82 @@ type xmlRunFonts struct {
 
 // --- table ---
 
+func (c *parseCtx) closeBookmark(id string, blocks []ir.Block, after string) {
+	bookmark := c.bookmarks[id]
+	if bookmark == nil {
+		return
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if paragraph, ok := blocks[i].(*ir.Paragraph); ok {
+			position := &ir.BookmarkPosition{ParagraphID: paragraph.ID, After: after}
+			for _, run := range paragraph.Runs {
+				position.Offset += len(utf16.Encode([]rune(run.Text)))
+				if run.Break != ir.BreakNone {
+					position.Offset++
+				}
+			}
+			bookmark.End = position
+			return
+		}
+	}
+}
+
 type xmlTable struct {
-	Props *xmlTblProps  `xml:"tblPr"`
-	Grid  *xmlTblGrid   `xml:"tblGrid"`
-	Rows  []xmlTableRow `xml:"tr"`
+	Ends  map[int][]string `xml:"-"`
+	Props *xmlTblProps     `xml:"tblPr"`
+	Grid  *xmlTblGrid      `xml:"tblGrid"`
+	Rows  []xmlTableRow    `xml:"tr"`
+}
+
+func (table *xmlTable) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) error {
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch el := tok.(type) {
+		case xml.EndElement:
+			if el.Name == start.Name {
+				return nil
+			}
+		case xml.StartElement:
+			switch el.Name.Local {
+			case "tblPr":
+				err = dec.DecodeElement(&table.Props, &el)
+			case "tblGrid":
+				err = dec.DecodeElement(&table.Grid, &el)
+			case "tr":
+				var row xmlTableRow
+				err = dec.DecodeElement(&row, &el)
+				table.Rows = append(table.Rows, row)
+			case "bookmarkEnd":
+				var end xmlBookmark
+				err = dec.DecodeElement(&end, &el)
+				if table.Ends == nil {
+					table.Ends = map[int][]string{}
+				}
+				table.Ends[len(table.Rows)] = append(table.Ends[len(table.Rows)], end.ID)
+			default:
+				err = dec.Skip()
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
 }
 
 type xmlTblProps struct {
-	Look           *xmlTableLook `xml:"tblLook"`
-	RowBandSize    *xmlValAttr   `xml:"tblStyleRowBandSize"`
-	ColumnBandSize *xmlValAttr   `xml:"tblStyleColBandSize"`
-	Style          *xmlValAttr   `xml:"tblStyle"`
-	Align          *xmlValAttr   `xml:"jc"`
-	Borders        *xmlBorders   `xml:"tblBorders"`
-	Shading        *xmlShading   `xml:"shd"`
+	CellMargin     *xmlTcMar        `xml:"tblCellMar"`
+	PreferredWidth *ir.TableMeasure `xml:"tblW"`
+	Indent         *ir.TableMeasure `xml:"tblInd"`
+	Look           *xmlTableLook    `xml:"tblLook"`
+	RowBandSize    *xmlValAttr      `xml:"tblStyleRowBandSize"`
+	ColumnBandSize *xmlValAttr      `xml:"tblStyleColBandSize"`
+	Style          *xmlValAttr      `xml:"tblStyle"`
+	Align          *xmlValAttr      `xml:"jc"`
+	Borders        *xmlBorders      `xml:"tblBorders"`
+	Shading        *xmlShading      `xml:"shd"`
 }
 
 type xmlTableLook struct {
@@ -368,22 +545,22 @@ type xmlGridCol struct {
 }
 
 type xmlTableRow struct {
-	Props *xmlRowProps   `xml:"trPr"`
-	Cells []xmlTableCell `xml:"tc"`
+	ParaID string         `xml:"paraId,attr"`
+	Props  *xmlRowProps   `xml:"trPr"`
+	Cells  []xmlTableCell `xml:"tc"`
 }
 
 type xmlRowProps struct {
-	Insert *xmlRunPropertiesChange `xml:"ins"`
-	Delete *xmlRunPropertiesChange `xml:"del"`
-	Header *xmlToggle              `xml:"tblHeader"`
-	Height *xmlValAttr             `xml:"trHeight"`
+	CantSplit *xmlToggle              `xml:"cantSplit"`
+	Insert    *xmlRunPropertiesChange `xml:"ins"`
+	Delete    *xmlRunPropertiesChange `xml:"del"`
+	Header    *xmlToggle              `xml:"tblHeader"`
+	Height    *xmlValAttr             `xml:"trHeight"`
 }
 
 type xmlTableCell struct {
-	Props      *xmlCellProps  `xml:"tcPr"`
-	Paragraphs []xmlParagraph `xml:"p"`
-	// nested tables parsed via custom UnmarshalXML on xmlTableCell
-	Tables []xmlTable `xml:"tbl"`
+	Props   *xmlCellProps `xml:"tcPr"`
+	Content string        `xml:",innerxml"`
 }
 
 type xmlCellProps struct {
@@ -439,13 +616,20 @@ type xmlMarEdge struct {
 }
 
 type xmlSectionProps struct {
-	TitlePage *xmlValAttr     `xml:"titlePg"`
-	Break     *xmlValAttr     `xml:"type"`
-	Columns   *xmlColumns     `xml:"cols"`
-	Size      *xmlPageSize    `xml:"pgSz"`
-	Margins   *xmlPageMargins `xml:"pgMar"`
-	Headers   []xmlSectionRef `xml:"headerReference"`
-	Footers   []xmlSectionRef `xml:"footerReference"`
+	PageNumber     *ir.PageNumber   `xml:"pgNumType"`
+	Grid           *ir.DocumentGrid `xml:"docGrid"`
+	FormProtection xmlValAttr       `xml:"formProt"`
+	TextDirection  xmlValAttr       `xml:"textDirection"`
+	Printer        xmlIDAttr        `xml:"printerSettings"`
+	BiDi           *xmlToggle       `xml:"bidi"`
+	EndnoteFormat  *xmlValAttr      `xml:"endnotePr>numFmt"`
+	TitlePage      *xmlValAttr      `xml:"titlePg"`
+	Break          *xmlValAttr      `xml:"type"`
+	Columns        *xmlColumns      `xml:"cols"`
+	Size           *xmlPageSize     `xml:"pgSz"`
+	Margins        *xmlPageMargins  `xml:"pgMar"`
+	Headers        []xmlSectionRef  `xml:"headerReference"`
+	Footers        []xmlSectionRef  `xml:"footerReference"`
 }
 
 type xmlColumns struct {
@@ -464,6 +648,7 @@ type xmlSectionRef struct {
 }
 
 type xmlPageSize struct {
+	Code        string `xml:"code,attr"`
 	Width       string `xml:"w,attr"`
 	Height      string `xml:"h,attr"`
 	Orientation string `xml:"orient,attr"`
@@ -492,7 +677,7 @@ type imageResource struct {
 // Body children (w:p, w:tbl) are handled in order; unknown elements skipped.
 const wNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
-func parseDocument(xmlBytes []byte, doc *ir.Document, images map[string]imageResource, hyperlinks map[string]string, headers, footers map[string]*ir.HeaderFooter, styleNumbering map[string]*ir.NumberingRef, footnotes map[string]ir.Footnote) error {
+func parseDocument(xmlBytes []byte, doc *ir.Document, images map[string]imageResource, hyperlinks map[string]string, headers, footers map[string]*ir.HeaderFooter, styleNumbering map[string]*ir.NumberingRef, notes map[string]map[string]ir.Footnote) error {
 	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
 	if err := advanceToNS(dec, wNS, "document"); err != nil {
 		return fmt.Errorf("ooxml: could not find <w:document>: %w", err)
@@ -502,7 +687,7 @@ func parseDocument(xmlBytes []byte, doc *ir.Document, images map[string]imageRes
 	}
 
 	section := ir.Section{Properties: ir.NewDocument().Sections[0].Properties}
-	ctx := &parseCtx{section: &section, images: images, hyperlinks: hyperlinks, headers: headers, footers: footers, styleNumbering: styleNumbering, footnotes: footnotes}
+	ctx := &parseCtx{section: &section, images: images, hyperlinks: hyperlinks, headers: headers, footers: footers, styleNumbering: styleNumbering, notes: notes}
 	for {
 		token, err := dec.Token()
 		if err == io.EOF {
@@ -514,6 +699,12 @@ func parseDocument(xmlBytes []byte, doc *ir.Document, images map[string]imageRes
 		switch element := token.(type) {
 		case xml.StartElement:
 			switch element.Name.Local {
+			case "bookmarkEnd":
+				var end xmlBookmark
+				if err := dec.DecodeElement(&end, &element); err != nil {
+					return err
+				}
+				ctx.closeBookmark(end.ID, section.Blocks, "paragraph")
 			case "p":
 				var paragraph xmlParagraph
 				if err := dec.DecodeElement(&paragraph, &element); err != nil {
@@ -538,7 +729,11 @@ func parseDocument(xmlBytes []byte, doc *ir.Document, images map[string]imageRes
 					return err
 				}
 				applySectionProps(&section, &properties, ctx)
-			case "sdt", "sdtContent", "customXml", "ins":
+			case "sdt":
+				if err := parseControl(dec, element, &section.Blocks, ctx); err != nil {
+					return err
+				}
+			case "sdtContent", "customXml", "ins":
 				if err := parseBlocks(dec, element.Name.Local, &section.Blocks, ctx); err != nil {
 					return err
 				}
@@ -550,7 +745,7 @@ func parseDocument(xmlBytes []byte, doc *ir.Document, images map[string]imageRes
 		case xml.EndElement:
 			if element.Name.Local == "body" {
 				doc.Sections = append(doc.Sections, section)
-				return nil
+				return ctx.cellError
 			}
 		}
 	}
@@ -560,6 +755,7 @@ func parseDocument(xmlBytes []byte, doc *ir.Document, images map[string]imageRes
 
 // parseCtx carries counters used for block ID generation.
 type parseCtx struct {
+	cellError      error
 	paraSeq        int
 	tableSeq       int
 	imageSeq       int
@@ -569,13 +765,14 @@ type parseCtx struct {
 	headers        map[string]*ir.HeaderFooter
 	footers        map[string]*ir.HeaderFooter
 	styleNumbering map[string]*ir.NumberingRef
-	footnotes      map[string]ir.Footnote
+	notes          map[string]map[string]ir.Footnote
+	idPrefix       string
 	bookmarks      map[string]*ir.Bookmark
 }
 
 func (c *parseCtx) nextParaID() string {
 	c.paraSeq++
-	return fmt.Sprintf("p%d", c.paraSeq)
+	return fmt.Sprintf("%sp%d", c.idPrefix, c.paraSeq)
 }
 func (c *parseCtx) nextTableID() string {
 	c.tableSeq++
@@ -636,7 +833,11 @@ func parseBlocks(dec *xml.Decoder, parentLocal string, blocks *[]ir.Block, ctx *
 					return err
 				}
 				applySectionProps(ctx.section, &properties, ctx)
-			case "sdt", "sdtContent", "customXml", "ins":
+			case "sdt":
+				if err := parseControl(dec, t, blocks, ctx); err != nil {
+					return err
+				}
+			case "sdtContent", "customXml", "ins":
 				if err := parseBlocks(dec, t.Name.Local, blocks, ctx); err != nil {
 					return err
 				}
@@ -647,7 +848,7 @@ func parseBlocks(dec *xml.Decoder, parentLocal string, blocks *[]ir.Block, ctx *
 			}
 		case xml.EndElement:
 			if t.Name.Local == parentLocal {
-				return nil
+				return ctx.cellError
 			}
 		}
 	}
@@ -657,12 +858,28 @@ func applySectionProps(section *ir.Section, properties *xmlSectionProps, context
 	if section == nil || properties == nil {
 		return
 	}
+	section.Properties.PageNumber = properties.PageNumber
+	section.Properties.Grid = properties.Grid
+	section.Properties.FormProtection = properties.FormProtection.Val
+	section.Properties.TextDirection = properties.TextDirection.Val
+	section.Properties.EqualColumns = nil
+	section.Properties.BiDi = nil
+	if properties.BiDi != nil {
+		value := toggleOn(properties.BiDi)
+		section.Properties.BiDi = &value
+	}
+	section.Properties.Printer = properties.Printer.ID
+	section.Properties.EndnoteFormat = ""
+	if properties.EndnoteFormat != nil {
+		section.Properties.EndnoteFormat = properties.EndnoteFormat.Val
+	}
 	differentFirst := properties.TitlePage != nil && properties.TitlePage.Val != "0" && properties.TitlePage.Val != "false" && properties.TitlePage.Val != "off"
 	section.Properties.DifferentFirstPage = &differentFirst
 	if properties.Break != nil {
 		section.Break = properties.Break.Val
 	}
 	if properties.Size != nil {
+		section.Properties.PaperCode = properties.Size.Code
 		section.Properties.Orientation = ir.Portrait
 		section.Properties.Width = twipAttr(properties.Size.Width)
 		section.Properties.Height = twipAttr(properties.Size.Height)
@@ -671,6 +888,7 @@ func applySectionProps(section *ir.Section, properties *xmlSectionProps, context
 		}
 	}
 	if properties.Margins != nil {
+		section.Properties.HeaderDistance, section.Properties.FooterDistance = nil, nil
 		if properties.Margins.Header != "" {
 			value := twipAttr(properties.Margins.Header)
 			section.Properties.HeaderDistance = &value
@@ -690,10 +908,15 @@ func applySectionProps(section *ir.Section, properties *xmlSectionProps, context
 		for _, column := range properties.Columns.Columns {
 			section.Columns = append(section.Columns, ir.Column{Width: twipAttr(column.Width), Spacing: twipAttr(column.Space)})
 		}
+		if len(section.Columns) == 0 {
+			section.Properties.EqualColumns = &ir.EqualColumns{Count: properties.Columns.Count, Space: properties.Columns.Space}
+		}
 		if len(section.Columns) == 0 && properties.Columns.Count > 1 {
 			gap := twipAttr(properties.Columns.Space)
 			count := properties.Columns.Count
 			width := (section.Properties.Width - section.Properties.MarginLeft - section.Properties.MarginRight - section.Properties.Gutter - float64(count-1)*gap) / float64(count)
+			section.Properties.EqualColumns.Width = width
+			section.Properties.EqualColumns.Spacing = gap
 			for i := 0; i < count; i++ {
 				section.Columns = append(section.Columns, ir.Column{Width: width, Spacing: gap})
 			}
@@ -754,8 +977,10 @@ func parseHeaderFooter(content []byte, root string, partType ir.HeaderFooterType
 }
 
 func convertParagraph(xp xmlParagraph, id string, context *parseCtx) *ir.Paragraph {
-	p := &ir.Paragraph{ID: id}
+	p := &ir.Paragraph{ID: id, ParaID: xp.ParaID}
 	if xp.Props != nil {
+		p.Mark = runFormatting(xp.Props.Mark)
+		p.Frame = xp.Props.Frame
 		if xp.Props.Style != nil {
 			p.Style = xp.Props.Style.Val
 		}
@@ -770,19 +995,37 @@ func convertParagraph(xp xmlParagraph, id string, context *parseCtx) *ir.Paragra
 	}
 	if p.Numbering == nil && p.Style != "" && context.styleNumbering[p.Style] != nil {
 		value := *context.styleNumbering[p.Style]
+		value.Inherited = true
 		p.Numbering = &value
 	}
-	offset := 0
+	offset, markers := 0, 0
 	for _, xr := range xp.Runs {
-		p.Runs = append(p.Runs, convertRun(xr, context))
-		if xr.FootnoteReference != nil {
-			if footnote, ok := context.footnotes[xr.FootnoteReference.ID]; ok {
+		run := convertRun(xr, context)
+		if xr.NoteReference != nil {
+			if note, ok := context.notes[xr.NoteType][xr.NoteReference.ID]; ok {
 				position := offset
-				footnote.Offset = &position
-				p.Footnotes = append(p.Footnotes, footnote)
+				note.Offset = &position
+				reference := run
+				reference.MarkersBefore = markers
+				reference.Text = ""
+				reference.Break = ir.BreakNone
+				note.Reference = &reference
+				if xr.NoteType == "endnote" {
+					p.Endnotes = append(p.Endnotes, note)
+				} else {
+					p.Footnotes = append(p.Footnotes, note)
+				}
+				if run.Text == "" && run.Break == ir.BreakNone {
+					continue
+				}
 			}
 		}
-		run := p.Runs[len(p.Runs)-1]
+		if run.Text != "" || run.Break != ir.BreakNone {
+			markers = 0
+		} else if run.Control != nil || run.ControlEnd || run.Field != nil || run.Comment != nil {
+			markers++
+		}
+		p.Runs = append(p.Runs, run)
 		offset += len(utf16.Encode([]rune(run.Text)))
 		if run.Break != ir.BreakNone {
 			offset++
@@ -808,6 +1051,10 @@ func convertParagraphBlocks(paragraph xmlParagraph, context *parseCtx) []ir.Bloc
 				drawingOffset += run.DrawingOffsets[drawingIndex]
 			}
 			if shape := convertShape(drawing, context); shape != nil {
+				shape.Anchor.Formatting = runFormatting(run.Props)
+				if len(blocks) == 0 {
+					shape.Drawing.ParaID = paragraph.ParaID
+				}
 				if len(blocks) > 0 {
 					if paragraph, ok := blocks[0].(*ir.Paragraph); ok {
 						shape.Anchor.ParagraphID = paragraph.ID
@@ -817,6 +1064,10 @@ func convertParagraphBlocks(paragraph xmlParagraph, context *parseCtx) []ir.Bloc
 				blocks = append(blocks, shape)
 			}
 			if image := convertDrawing(drawing, context); image != nil {
+				image.Anchor.Formatting = runFormatting(run.Props)
+				if len(blocks) == 0 {
+					image.Drawing.ParaID = paragraph.ParaID
+				}
 				if len(blocks) > 0 {
 					if p, ok := blocks[0].(*ir.Paragraph); ok {
 						image.Anchor.ParagraphID = p.ID
@@ -843,7 +1094,10 @@ func convertParagraphBlocks(paragraph xmlParagraph, context *parseCtx) []ir.Bloc
 		}
 	}
 	for _, bookmark := range paragraph.Bookmarks {
-		position := &ir.BookmarkPosition{ParagraphID: paragraphID, Offset: bookmark.Offset}
+		position := &ir.BookmarkPosition{ParagraphID: paragraphID, MarkersBefore: bookmark.MarkersBefore, NotesBefore: bookmark.NotesBefore, Offset: bookmark.Offset}
+		if bookmark.HyperlinkID != "" || bookmark.HyperlinkAnchor != "" {
+			position.Hyperlink = convertRun(xmlRun{Tooltip: bookmark.Tooltip, History: bookmark.History, HyperlinkID: bookmark.HyperlinkID, HyperlinkAnchor: bookmark.HyperlinkAnchor}, context).Hyperlink
+		}
 		if bookmark.End {
 			if opened := context.bookmarks[bookmark.ID]; opened != nil {
 				opened.End = position
@@ -861,7 +1115,7 @@ func convertParagraphBlocks(paragraph xmlParagraph, context *parseCtx) []ir.Bloc
 
 func paragraphHasText(paragraph xmlParagraph) bool {
 	for _, run := range paragraph.Runs {
-		if len(run.Text) > 0 || len(run.Breaks) > 0 {
+		if len(run.Text) > 0 || len(run.Breaks) > 0 || run.NoteReference != nil || run.Comment != nil || run.Symbol != nil || run.Field != nil {
 			return true
 		}
 	}
@@ -882,10 +1136,11 @@ func convertDrawing(drawing xmlDrawing, context *parseCtx) *ir.Image {
 	if !ok {
 		return nil
 	}
-	image := &ir.Image{ID: context.nextImageID(), Data: resource.Data, Format: resource.Format, Float: float, Anchor: drawingAnchor(drawing, container)}
+	image := &ir.Image{Drawing: drawingProperties(container), ID: context.nextImageID(), Data: resource.Data, Format: resource.Format, Float: float, Anchor: drawingAnchor(drawing, container)}
 	if container.DocPr != nil {
-		image.Alt = container.DocPr.Description
-		if image.Alt == "" {
+		if container.DocPr.Description != nil {
+			image.Alt = *container.DocPr.Description
+		} else {
 			image.Alt = container.DocPr.Name
 		}
 	}
@@ -919,8 +1174,26 @@ func drawingFloat(container *xmlDrawingContainer) ir.FloatMode {
 	return ir.FloatLeft
 }
 
+func runFormatting(props *xmlRunProps) *ir.RunFormatting {
+	if props == nil {
+		return nil
+	}
+	var format ir.RunFormatting
+	if props.Style != nil {
+		format.Style = props.Style.Val
+	}
+	applyRunProps(&format.Attrs, props)
+	if format == (ir.RunFormatting{}) {
+		return nil
+	}
+	return &format
+}
 func convertRun(xr xmlRun, context *parseCtx) ir.Run {
 	var run ir.Run
+	run.Control, run.ControlEnd = xr.Control, xr.ControlEnd
+	run.Comment = xr.Comment
+	run.NoteMarker = xr.NoteMarker
+	run.Symbol = xr.Symbol
 	run.Change = xr.Change
 	run.Field = xr.Field
 	run.Watermark, run.LegacyDrawing = xr.Watermark, xr.LegacyDrawing
@@ -931,9 +1204,11 @@ func convertRun(xr xmlRun, context *parseCtx) ir.Run {
 			run.LegacyDrawing = true
 		}
 	}
+	var text strings.Builder
 	for _, t := range xr.Text {
-		run.Text += t.Value
+		text.WriteString(t.Value)
 	}
+	run.Text = text.String()
 	if len(xr.Breaks) > 0 {
 		run.Break = breakTypeFromVal(xr.Breaks[len(xr.Breaks)-1].Type)
 	}
@@ -956,10 +1231,10 @@ func convertRun(xr xmlRun, context *parseCtx) ir.Run {
 	}
 	if xr.HyperlinkID != "" {
 		if target := context.hyperlinks[xr.HyperlinkID]; target != "" {
-			run.Hyperlink = &ir.Hyperlink{URL: target}
+			run.Hyperlink = &ir.Hyperlink{URL: target, Tooltip: xr.Tooltip, History: xr.History}
 		}
 	} else if xr.HyperlinkAnchor != "" {
-		run.Hyperlink = &ir.Hyperlink{Bookmark: xr.HyperlinkAnchor}
+		run.Hyperlink = &ir.Hyperlink{Bookmark: xr.HyperlinkAnchor, Tooltip: xr.Tooltip, History: xr.History}
 	}
 	return run
 }
@@ -976,6 +1251,29 @@ func toggleOn(t *xmlToggle) bool {
 }
 
 func applyRunProps(a *ir.RunAttrs, p *xmlRunProps) {
+	for _, item := range []struct {
+		src *xmlToggle
+		dst **bool
+	}{{p.Vanish, &a.Vanish}, {p.NoProof, &a.NoProof}, {p.WebHidden, &a.WebHidden}, {p.BoldCS, &a.BoldCS}, {p.ItalicCS, &a.ItalicCS}} {
+		if item.src != nil {
+			value := toggleOn(item.src)
+			*item.dst = &value
+		}
+	}
+	if p.SizeCS != nil {
+		a.SizeCS = p.SizeCS.Val
+	}
+	if fonts := p.AlternateFonts; fonts != nil && fonts.Fallback != nil {
+		f := fonts.Fallback
+		a.SymbolFonts = &ir.SymbolFonts{ASCII: f.ASCII, HAnsi: f.HAnsi, EastAsia: f.EastAsia, CS: f.CS}
+		if fonts.Choice != nil {
+			a.SymbolFonts.Hint = fonts.Choice.Hint
+		}
+	}
+	if p.RTL != nil {
+		value := toggleOn(p.RTL)
+		a.RTL = &value
+	}
 	if p.Shading != nil {
 		a.ShadingForeground = ir.Color{None: true}
 		if color, ok := parseHexColor(p.Shading.Color); ok {
@@ -1026,6 +1324,9 @@ func applyRunProps(a *ir.RunAttrs, p *xmlRunProps) {
 		case p.Fonts.EastAsia != "":
 			a.FontName = p.Fonts.EastAsia
 		}
+		if *p.Fonts != (ir.RunFonts{ASCII: a.FontName, HAnsi: a.FontName}) {
+			a.Fonts = p.Fonts
+		}
 	}
 	if p.Color != nil && p.Color.Val != "" && p.Color.Val != "auto" {
 		if c, ok := parseHexColor(p.Color.Val); ok {
@@ -1051,8 +1352,10 @@ func applyRunProps(a *ir.RunAttrs, p *xmlRunProps) {
 func applyParaProps(a *ir.ParaAttrs, p *xmlParaProps) {
 	if p.Align != nil {
 		a.SetAlignment(alignFromVal(p.Align.Val))
+		a.LogicalAlignment = p.Align.Val == "start" || p.Align.Val == "end"
 	}
 	if p.Spacing != nil {
+		a.Spacing.Omitted = omitted(p.Spacing.Before, p.Spacing.After, p.Spacing.Line, p.Spacing.LineRule)
 		a.Spacing.Before = twipAttr(p.Spacing.Before)
 		a.Spacing.After = twipAttr(p.Spacing.After)
 		a.Spacing.Line = twipAttr(p.Spacing.Line)
@@ -1060,8 +1363,15 @@ func applyParaProps(a *ir.ParaAttrs, p *xmlParaProps) {
 		a.SetSpacing(a.Spacing)
 	}
 	if p.Indent != nil {
-		a.Indent.Left = twipAttr(p.Indent.Left)
-		a.Indent.Right = twipAttr(p.Indent.Right)
+		a.Indent.LeftChars = p.Indent.LeftChars
+		left, right := p.Indent.Left, p.Indent.Right
+		if p.Indent.Start != "" || p.Indent.End != "" {
+			left, right = p.Indent.Start, p.Indent.End
+			a.Indent.Logical = true
+		}
+		a.Indent.Omitted = omitted(left, right, p.Indent.FirstLine, p.Indent.Hanging)
+		a.Indent.Left = twipAttr(left)
+		a.Indent.Right = twipAttr(right)
 		a.Indent.FirstLine = twipAttr(p.Indent.FirstLine)
 		a.Indent.Hanging = twipAttr(p.Indent.Hanging)
 		a.SetIndent(a.Indent)
@@ -1074,6 +1384,10 @@ func applyParaProps(a *ir.ParaAttrs, p *xmlParaProps) {
 				Leader:    tabLeaderFromVal(t.Leader),
 			})
 		}
+	}
+	if p.Widow != nil {
+		v := toggleOn(p.Widow)
+		a.WidowControl = &v
 	}
 	if p.KeepLines != nil {
 		a.SetKeepTogether(toggleOn(p.KeepLines))
@@ -1118,13 +1432,17 @@ func convertTable(xt xmlTable, ctx *parseCtx) *ir.Table {
 		}
 	}
 	for _, xr := range xt.Rows {
-		row := ir.TableRow{}
+		row := ir.TableRow{ParaID: xr.ParaID}
 		if xr.Props != nil {
 			if change := xr.Props.Insert; change != nil {
 				row.Change = &ir.Change{ID: change.ID, Type: "insert", Author: change.Author, Date: change.Date}
 			}
 			if change := xr.Props.Delete; change != nil {
 				row.Change = &ir.Change{ID: change.ID, Type: "delete", Author: change.Author, Date: change.Date}
+			}
+			if xr.Props.CantSplit != nil {
+				v := toggleOn(xr.Props.CantSplit)
+				row.CantSplit = &v
 			}
 			if toggleOn(xr.Props.Header) {
 				row.IsHeader = true
@@ -1138,6 +1456,11 @@ func convertTable(xt xmlTable, ctx *parseCtx) *ir.Table {
 			row.Cells = append(row.Cells, convertCell(xc, ctx))
 		}
 		tbl.Rows = append(tbl.Rows, row)
+		if len(row.Cells) > 0 {
+			for _, id := range xt.Ends[len(tbl.Rows)] {
+				ctx.closeBookmark(id, row.Cells[len(row.Cells)-1].Blocks, "row")
+			}
+		}
 	}
 	applyRowSpans(tbl, xt.Rows)
 	return tbl
@@ -1211,7 +1534,13 @@ func cellGridSpan(c xmlTableCell) int {
 }
 
 func applyTableProps(t *ir.Table, p *xmlTblProps) {
+	if p.CellMargin != nil {
+		t.CellMargin = padFromTcMar(p.CellMargin)
+	}
+	t.PreferredWidth = p.PreferredWidth
+	t.Indent = p.Indent
 	if p.Look != nil {
+		t.ExplicitLook = p.Look.FirstRow != ""
 		parsed, _ := strconv.ParseUint(p.Look.Value, 16, 16)
 		value := uint16(parsed)
 		for _, option := range []struct {
@@ -1234,6 +1563,7 @@ func applyTableProps(t *ir.Table, p *xmlTblProps) {
 	}
 	if p.Align != nil {
 		t.Align = alignFromVal(p.Align.Val)
+		t.ExplicitLeft = p.Align.Val == "left"
 	}
 	if p.Borders != nil {
 		t.Borders.Top = borderFrom(p.Borders.Top)
@@ -1255,11 +1585,11 @@ func convertCell(xc xmlTableCell, ctx *parseCtx) ir.TableCell {
 	if xc.Props != nil {
 		applyCellProps(&cell, xc.Props)
 	}
-	for _, xp := range xc.Paragraphs {
-		cell.Blocks = append(cell.Blocks, convertParagraphBlocks(xp, ctx)...)
-	}
-	for _, xt := range xc.Tables {
-		cell.Blocks = append(cell.Blocks, convertTable(xt, ctx))
+	decoder := xml.NewDecoder(strings.NewReader(`<w:tc xmlns:w="` + wNS + `">` + xc.Content + "</w:tc>"))
+	if err := advanceToNS(decoder, wNS, "tc"); err != nil {
+		ctx.cellError = err
+	} else if err := parseBlocks(decoder, "tc", &cell.Blocks, ctx); err != nil {
+		ctx.cellError = err
 	}
 	return cell
 }
@@ -1277,6 +1607,8 @@ func applyCellProps(c *ir.TableCell, p *xmlCellProps) {
 		c.VAlign = vAlignFromVal(p.VAlign.Val)
 	}
 	if p.Borders != nil {
+		c.Borders.InsideH = borderFrom(p.Borders.InsideH)
+		c.Borders.InsideV = borderFrom(p.Borders.InsideV)
 		c.Borders.Top = borderFrom(p.Borders.Top)
 		c.Borders.Bottom = borderFrom(p.Borders.Bottom)
 		c.Borders.Left = borderFrom(p.Borders.Left)
@@ -1285,6 +1617,8 @@ func applyCellProps(c *ir.TableCell, p *xmlCellProps) {
 	if p.Shading != nil {
 		if col, ok := parseHexColor(p.Shading.Fill); ok {
 			c.Shading = col
+		} else if p.Shading.Fill == "auto" {
+			c.Shading.None = true
 		}
 	}
 	if p.Margin != nil {
@@ -1515,4 +1849,14 @@ func highlightFromName(name string) ir.Color {
 		return ir.Color{None: true}
 	}
 	return ir.Color{}
+}
+
+func omitted(values ...string) uint8 {
+	var mask uint8
+	for i, v := range values {
+		if v == "" {
+			mask |= 1 << i
+		}
+	}
+	return mask
 }

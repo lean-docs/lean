@@ -186,3 +186,28 @@ func TestCanonicalSaveRejectsNonFiniteColumnSpacing(t *testing.T) {
 		require.Contains(t, report.Unsupported, "page-columns")
 	}
 }
+
+func TestParagraphInsertStyle(t *testing.T) {
+	properties := lean.DOCXCommandSchema("paragraph.insert")["properties"].(map[string]any)
+	require.Equal(t, map[string]any{"type": "string"}, properties["style"])
+	doc, err := lean.ApplyDOCXCommands(ir.NewDocument(), []lean.DocumentCommand{
+		{ID: "style.set", StyleDefinition: &ir.Style{ID: "Lead", Name: "Lead"}},
+		{ID: "style.set", StyleDefinition: &ir.Style{ID: "Accent", Name: "Accent", IsChar: true}},
+		{ID: "style.set", StyleDefinition: &ir.Style{ID: "Grid", Name: "Grid", Table: &ir.TableStyle{}}},
+		{ID: "paragraph.insert", Text: "Introduction", Style: "Lead"},
+		{ID: "paragraph.insert", At: 1, Text: "Details", Style: "Heading1"},
+	})
+	require.NoError(t, err)
+	content, _, err := lean.SaveDOCX(doc)
+	require.NoError(t, err)
+	reopened, _, err := lean.OpenDOCX(content)
+	require.NoError(t, err)
+	for _, d := range []*ir.Document{doc, reopened} {
+		require.Equal(t, "Lead", d.Sections[0].Blocks[0].(*ir.Paragraph).Style)
+		require.Equal(t, "Heading1", d.Sections[0].Blocks[1].(*ir.Paragraph).Style)
+	}
+	for _, style := range []string{"Missing", "Accent", "Grid"} {
+		_, err := lean.ApplyDOCXCommands(doc, []lean.DocumentCommand{{ID: "paragraph.insert", Style: style}})
+		require.ErrorIs(t, err, lean.ErrInvalidCommand, style)
+	}
+}

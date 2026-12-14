@@ -65,3 +65,29 @@ func rotationValue(value string) float64 {
 	number, _ := strconv.ParseFloat(value, 64)
 	return number / 60000
 }
+
+func drawingProperties(c *xmlDrawingContainer) *ir.DrawingProperties {
+	p := c.Graphic.Data.Picture
+	d := &ir.DrawingProperties{AnchorID: c.AnchorID, EditID: c.EditID, Effect: c.Effect, SimpleX: c.Simple.X, SimpleY: c.Simple.Y, Frame: c.Frame != nil, PictureID: p.Name.ID, PictureName: p.Name.Name, Compression: p.BlipFill.Blip.Compression}
+	if c.DocPr != nil {
+		d.Name = c.DocPr.Name
+		d.ID, _ = strconv.Atoi(c.DocPr.ID)
+		d.ExplicitZeroID = c.DocPr.ID == "0"
+		d.Description = c.DocPr.Description
+		d.Title, d.Hidden = c.DocPr.Title, c.DocPr.Hidden
+	}
+	if p.Name.Description != nil {
+		d.PictureDescription = *p.Name.Description
+	}
+	if dpi := p.BlipFill.Blip.DPI; dpi != nil {
+		d.DPI = dpi.Val
+	}
+	if p.Properties != nil && p.Properties.Transform != nil && p.Properties.Transform.Extent != nil && c.Extent != nil {
+		e := p.Properties.Transform.Extent
+		if *e != *c.Extent {
+			d.TransformWidth = e.CX
+			d.TransformHeight = e.CY
+		}
+	}
+	return d
+}

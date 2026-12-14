@@ -134,6 +134,10 @@ const (
 	NumFormatUpperAlpha
 	NumFormatLowerRoman
 	NumFormatUpperRoman
+	NumFormatNone
+	NumFormatDecimalFullWidth
+	NumFormatDecimalEnclosedCircle
+	NumFormatAiueoFullWidth
 )
 
 // ImageFormat represents image file formats.
@@ -155,12 +159,48 @@ const (
 	FloatRight
 )
 
+type Person struct {
+	Author     string `json:"author"`
+	ProviderID string `json:"provider_id,omitempty"`
+	UserID     string `json:"user_id,omitempty"`
+}
+type Comment struct {
+	ParentID   string       `json:"parent_id,omitempty"`
+	DurableID  string       `json:"durable_id,omitempty"`
+	DateUTC    string       `json:"date_utc,omitempty"`
+	Done       bool         `json:"done,omitempty"`
+	Extended   bool         `json:"extended,omitempty"`
+	ID         string       `json:"id"`
+	Author     string       `json:"author"`
+	Initials   string       `json:"initials,omitempty"`
+	Date       string       `json:"date,omitempty"`
+	Paragraphs []*Paragraph `json:"paragraphs"`
+}
+type CommentMarker struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+type NoteSeparator struct {
+	Type    string   `json:"type"`
+	Endnote bool     `json:"endnote,omitempty"`
+	Note    Footnote `json:"note"`
+}
+
 // Document is the root of the IR.
 type Document struct {
-	EvenAndOddHeaders *bool        `json:"even_and_odd_headers,omitempty"`
-	Meta              DocumentMeta `json:"meta"`
-	Styles            StyleSheet   `json:"styles"`
-	Sections          []Section    `json:"sections"`
+	IgnorableNamespaces map[string][]string       `json:"ignorable_namespaces,omitempty"`
+	DOCXDefinitions     map[string]DOCXDefinition `json:"docx_definitions,omitempty"`
+	NextCommentID       int                       `json:"next_comment_id,omitempty"`
+	People              []Person                  `json:"people,omitempty"`
+	PrinterSettings     map[string][]byte         `json:"printer_settings,omitempty"`
+	CustomXML           map[string][]byte         `json:"custom_xml,omitempty"`
+	NoteSeparators      []NoteSeparator           `json:"note_separators,omitempty"`
+	UnsupportedDOCX     []string                  `json:"unsupported_docx,omitempty"`
+	Comments            []Comment                 `json:"comments,omitempty"`
+	EvenAndOddHeaders   *bool                     `json:"even_and_odd_headers,omitempty"`
+	Meta                DocumentMeta              `json:"meta"`
+	Styles              StyleSheet                `json:"styles"`
+	Sections            []Section                 `json:"sections"`
 }
 
 // DocumentMeta contains document metadata.
@@ -175,10 +215,12 @@ type DocumentMeta struct {
 
 // StyleSheet holds document styles.
 type StyleSheet struct {
-	Defaults  RunAttrs         `json:"defaults"`
-	Named     map[string]Style `json:"named"`
-	Theme     Theme            `json:"theme"`
-	Numbering []NumberingDef   `json:"numbering"`
+	NumberingSources  map[string]string `json:"numbering_sources,omitempty"`
+	AbstractNumbering []NumberingDef    `json:"abstract_numbering,omitempty"`
+	Defaults          RunAttrs          `json:"defaults"`
+	Named             map[string]Style  `json:"named"`
+	Theme             Theme             `json:"theme"`
+	Numbering         []NumberingDef    `json:"numbering"`
 }
 
 // Theme holds theme colors and fonts.
@@ -240,17 +282,26 @@ type Column struct {
 
 // PageProperties defines page dimensions and margins.
 type PageProperties struct {
-	DifferentFirstPage *bool       `json:"different_first_page,omitempty"`
-	HeaderDistance     *float64    `json:"header_distance,omitempty"`
-	FooterDistance     *float64    `json:"footer_distance,omitempty"`
-	Gutter             float64     `json:"gutter,omitempty"`
-	Width              float64     `json:"width"`
-	Height             float64     `json:"height"`
-	MarginTop          float64     `json:"margin_top"`
-	MarginBottom       float64     `json:"margin_bottom"`
-	MarginLeft         float64     `json:"margin_left"`
-	MarginRight        float64     `json:"margin_right"`
-	Orientation        Orientation `json:"orientation"`
+	PageNumber         *PageNumber   `json:"page_number,omitempty"`
+	PaperCode          string        `json:"paper_code,omitempty"`
+	Grid               *DocumentGrid `json:"grid,omitempty"`
+	FormProtection     string        `json:"form_protection,omitempty"`
+	TextDirection      string        `json:"text_direction,omitempty"`
+	EqualColumns       *EqualColumns `json:"equal_columns,omitempty"`
+	Printer            string        `json:"printer,omitempty"`
+	BiDi               *bool         `json:"bidi,omitempty"`
+	EndnoteFormat      string        `json:"endnote_format,omitempty"`
+	DifferentFirstPage *bool         `json:"different_first_page,omitempty"`
+	HeaderDistance     *float64      `json:"header_distance,omitempty"`
+	FooterDistance     *float64      `json:"footer_distance,omitempty"`
+	Gutter             float64       `json:"gutter,omitempty"`
+	Width              float64       `json:"width"`
+	Height             float64       `json:"height"`
+	MarginTop          float64       `json:"margin_top"`
+	MarginBottom       float64       `json:"margin_bottom"`
+	MarginLeft         float64       `json:"margin_left"`
+	MarginRight        float64       `json:"margin_right"`
+	Orientation        Orientation   `json:"orientation"`
 }
 
 // HeaderFooter represents header or footer content.
@@ -267,6 +318,11 @@ type Block interface {
 
 // Paragraph is a block of text runs.
 type Paragraph struct {
+	Mark *RunFormatting `json:"mark,omitempty"`
+	ControlRange
+	ParaID    string        `json:"para_id,omitempty"`
+	Frame     *Frame        `json:"frame,omitempty"`
+	Endnotes  []Footnote    `json:"endnotes,omitempty"`
 	ID        string        `json:"id"`
 	Style     string        `json:"style,omitempty"`
 	Runs      []Run         `json:"runs"`
@@ -280,6 +336,8 @@ func (p *Paragraph) BlockID() string      { return p.ID }
 
 // ParaAttrs holds paragraph formatting attributes.
 type ParaAttrs struct {
+	WidowControl       *bool       `json:"widow_control,omitempty"`
+	LogicalAlignment   bool        `json:"logical_alignment,omitempty"`
 	Align              Alignment   `json:"align"`
 	Spacing            Spacing     `json:"spacing"`
 	Indent             Indent      `json:"indent"`
@@ -310,17 +368,37 @@ type Border struct {
 	Color Color   `json:"color"`
 }
 
+type SymbolFonts struct {
+	Hint     string `json:"hint,omitempty"`
+	ASCII    string `json:"ascii,omitempty"`
+	EastAsia string `json:"east_asia,omitempty"`
+	HAnsi    string `json:"h_ansi,omitempty"`
+	CS       string `json:"cs,omitempty"`
+}
+type Symbol struct {
+	Font      string `json:"font"`
+	Char      string `json:"char"`
+	Extended  bool   `json:"extended,omitempty"`
+	Alternate bool   `json:"alternate,omitempty"`
+}
+
 // Run is an inline text segment with formatting.
 type Run struct {
-	Change        *Change       `json:"change,omitempty"`
-	Watermark     *Watermark    `json:"watermark,omitempty"`
-	LegacyDrawing bool          `json:"legacy_drawing,omitempty"`
-	Text          string        `json:"text"`
-	Style         string        `json:"style,omitempty"`
-	Field         *FieldElement `json:"field,omitempty"`
-	Attrs         RunAttrs      `json:"attrs"`
-	Hyperlink     *Hyperlink    `json:"hyperlink,omitempty"`
-	Break         BreakType     `json:"break,omitempty"`
+	MarkersBefore int             `json:"markers_before,omitempty"`
+	Control       *ContentControl `json:"control,omitempty"`
+	ControlEnd    bool            `json:"control_end,omitempty"`
+	Comment       *CommentMarker  `json:"comment,omitempty"`
+	NoteMarker    string          `json:"note_marker,omitempty"`
+	Symbol        *Symbol         `json:"symbol,omitempty"`
+	Change        *Change         `json:"change,omitempty"`
+	Watermark     *Watermark      `json:"watermark,omitempty"`
+	LegacyDrawing bool            `json:"legacy_drawing,omitempty"`
+	Text          string          `json:"text"`
+	Style         string          `json:"style,omitempty"`
+	Field         *FieldElement   `json:"field,omitempty"`
+	Attrs         RunAttrs        `json:"attrs"`
+	Hyperlink     *Hyperlink      `json:"hyperlink,omitempty"`
+	Break         BreakType       `json:"break,omitempty"`
 }
 
 type Change struct {
@@ -349,7 +427,12 @@ type Watermark struct {
 	Top                float64 `json:"top"`
 }
 
+type RunFormatting struct {
+	Style string   `json:"style,omitempty"`
+	Attrs RunAttrs `json:"attrs"`
+}
 type FieldElement struct {
+	Simple      bool   `json:"simple,omitempty"`
 	Type        string `json:"type"`
 	Instruction string `json:"instruction,omitempty"`
 	Locked      bool   `json:"locked,omitempty"`
@@ -358,6 +441,15 @@ type FieldElement struct {
 
 // RunAttrs holds character formatting attributes.
 type RunAttrs struct {
+	Fonts             *RunFonts      `json:"fonts,omitempty"`
+	Vanish            *bool          `json:"vanish,omitempty"`
+	NoProof           *bool          `json:"no_proof,omitempty"`
+	WebHidden         *bool          `json:"web_hidden,omitempty"`
+	BoldCS            *bool          `json:"bold_cs,omitempty"`
+	ItalicCS          *bool          `json:"italic_cs,omitempty"`
+	SizeCS            string         `json:"size_cs,omitempty"`
+	SymbolFonts       *SymbolFonts   `json:"symbol_fonts,omitempty"`
+	RTL               *bool          `json:"rtl,omitempty"`
 	Bold              bool           `json:"bold,omitempty"`
 	Italic            bool           `json:"italic,omitempty"`
 	Underline         UnderlineStyle `json:"underline,omitempty"`
@@ -388,6 +480,8 @@ type Color struct {
 
 // Hyperlink represents a link target.
 type Hyperlink struct {
+	Tooltip  string `json:"tooltip,omitempty"`
+	History  string `json:"history,omitempty"`
 	URL      string `json:"url,omitempty"`
 	Bookmark string `json:"bookmark,omitempty"`
 }
@@ -401,6 +495,7 @@ type TabStop struct {
 
 // Spacing represents paragraph spacing.
 type Spacing struct {
+	Omitted  uint8    `json:"omitted,omitempty"`
 	Before   float64  `json:"before"`
 	After    float64  `json:"after"`
 	Line     float64  `json:"line"`
@@ -409,6 +504,9 @@ type Spacing struct {
 
 // Indent represents paragraph indentation.
 type Indent struct {
+	Omitted   uint8   `json:"omitted,omitempty"`
+	LeftChars string  `json:"left_chars,omitempty"`
+	Logical   bool    `json:"logical,omitempty"`
 	Left      float64 `json:"left"`
 	Right     float64 `json:"right"`
 	FirstLine float64 `json:"first_line"`
@@ -417,30 +515,45 @@ type Indent struct {
 
 // NumberingRef references a numbering definition from a paragraph.
 type NumberingRef struct {
-	ID      string `json:"id"`
-	Level   int    `json:"level"`
-	Restart *int   `json:"restart,omitempty"`
+	Inherited bool   `json:"inherited,omitempty"`
+	ID        string `json:"id"`
+	Level     int    `json:"level"`
+	Restart   *int   `json:"restart,omitempty"`
+}
+
+type NumberingOverride struct {
+	Level      int             `json:"level"`
+	Start      *int            `json:"start,omitempty"`
+	Definition *NumberingLevel `json:"definition,omitempty"`
 }
 
 // NumberingDef defines a numbering scheme.
 type NumberingDef struct {
-	ID     string           `json:"id"`
-	Levels []NumberingLevel `json:"levels"`
+	Overrides []NumberingOverride `json:"overrides,omitempty"`
+	ID        string              `json:"id"`
+	Levels    []NumberingLevel    `json:"levels"`
 }
 
 // NumberingLevel defines a single level of a numbering scheme.
 type NumberingLevel struct {
-	Level    int          `json:"level"`
-	Format   NumberFormat `json:"format"`
-	Text     string       `json:"text"`
-	Align    Alignment    `json:"align"`
-	Indent   Indent       `json:"indent"`
-	RunAttrs RunAttrs     `json:"run_attrs"`
-	Start    int          `json:"start"`
+	ParagraphStyle string       `json:"paragraph_style,omitempty"`
+	Level          int          `json:"level"`
+	Format         NumberFormat `json:"format"`
+	Text           string       `json:"text"`
+	Align          Alignment    `json:"align"`
+	Indent         Indent       `json:"indent"`
+	RunAttrs       RunAttrs     `json:"run_attrs"`
+	Start          int          `json:"start"`
 }
 
 // Table is a block-level table element.
 type Table struct {
+	ExplicitLeft   bool          `json:"explicit_left,omitempty"`
+	CellMargin     Padding       `json:"cell_margin,omitempty"`
+	PreferredWidth *TableMeasure `json:"preferred_width,omitempty"`
+	Indent         *TableMeasure `json:"indent,omitempty"`
+	ExplicitLook   bool          `json:"explicit_look,omitempty"`
+	ControlRange
 	ID           string       `json:"id"`
 	Rows         []TableRow   `json:"rows"`
 	ColumnWidths []float64    `json:"column_widths"`
@@ -466,10 +579,12 @@ type TableBorders struct {
 
 // TableRow represents a row in a table.
 type TableRow struct {
-	Change   *Change     `json:"change,omitempty"`
-	Cells    []TableCell `json:"cells"`
-	IsHeader bool        `json:"is_header,omitempty"`
-	Height   *float64    `json:"height,omitempty"`
+	ParaID    string      `json:"para_id,omitempty"`
+	CantSplit *bool       `json:"cant_split,omitempty"`
+	Change    *Change     `json:"change,omitempty"`
+	Cells     []TableCell `json:"cells"`
+	IsHeader  bool        `json:"is_header,omitempty"`
+	Height    *float64    `json:"height,omitempty"`
 }
 
 // TableCell represents a cell in a table row.
@@ -486,10 +601,12 @@ type TableCell struct {
 
 // CellBorders holds cell-level borders.
 type CellBorders struct {
-	Top    Border `json:"top"`
-	Bottom Border `json:"bottom"`
-	Left   Border `json:"left"`
-	Right  Border `json:"right"`
+	InsideH Border `json:"inside_h,omitzero"`
+	InsideV Border `json:"inside_v,omitzero"`
+	Top     Border `json:"top"`
+	Bottom  Border `json:"bottom"`
+	Left    Border `json:"left"`
+	Right   Border `json:"right"`
 }
 
 // Padding represents padding values.
@@ -502,14 +619,15 @@ type Padding struct {
 
 // Image is a block-level image element.
 type Image struct {
-	Anchor *DrawingAnchor `json:"anchor,omitempty"`
-	ID     string         `json:"id"`
-	Data   []byte         `json:"data"`
-	Format ImageFormat    `json:"format"`
-	Width  float64        `json:"width"`
-	Height float64        `json:"height"`
-	Float  FloatMode      `json:"float"`
-	Alt    string         `json:"alt,omitempty"`
+	Drawing *DrawingProperties `json:"drawing,omitempty"`
+	Anchor  *DrawingAnchor     `json:"anchor,omitempty"`
+	ID      string             `json:"id"`
+	Data    []byte             `json:"data"`
+	Format  ImageFormat        `json:"format"`
+	Width   float64            `json:"width"`
+	Height  float64            `json:"height"`
+	Float   FloatMode          `json:"float"`
+	Alt     string             `json:"alt,omitempty"`
 }
 
 func (i *Image) BlockType() BlockType { return BlockImage }
@@ -517,17 +635,22 @@ func (i *Image) BlockID() string      { return i.ID }
 
 // Footnote represents a footnote.
 type Footnote struct {
-	Offset *int    `json:"offset,omitempty"`
-	ID     string  `json:"id"`
-	Blocks []Block `json:"blocks"`
+	Reference *Run    `json:"reference,omitempty"`
+	Offset    *int    `json:"offset,omitempty"`
+	ID        string  `json:"id"`
+	Blocks    []Block `json:"blocks"`
+}
+
+type BookmarkPosition struct {
+	MarkersBefore int        `json:"markers_before,omitempty"`
+	NotesBefore   int        `json:"notes_before,omitempty"`
+	After         string     `json:"after,omitempty"`
+	Hyperlink     *Hyperlink `json:"hyperlink,omitempty"`
+	ParagraphID   string     `json:"paragraph_id"`
+	Offset        int        `json:"offset"`
 }
 
 // Bookmark represents a document bookmark.
-type BookmarkPosition struct {
-	ParagraphID string `json:"paragraph_id"`
-	Offset      int    `json:"offset"`
-}
-
 type Bookmark struct {
 	Start *BookmarkPosition `json:"start,omitempty"`
 	End   *BookmarkPosition `json:"end,omitempty"`
@@ -537,3 +660,44 @@ type Bookmark struct {
 
 func (b *Bookmark) BlockType() BlockType { return BlockBookmark }
 func (b *Bookmark) BlockID() string      { return b.ID }
+
+type DOCXDefinition struct {
+	Source []byte `json:"source"`
+	Digest string `json:"digest"`
+}
+
+type PageNumber struct {
+	Start            string `xml:"start,attr" json:"start,omitempty"`
+	Format           string `xml:"fmt,attr" json:"fmt,omitempty"`
+	ChapterStyle     string `xml:"chapStyle,attr" json:"chapStyle,omitempty"`
+	ChapterSeparator string `xml:"chapSep,attr" json:"chapSep,omitempty"`
+}
+
+type DocumentGrid struct {
+	Type      string `xml:"type,attr" json:"type,omitempty"`
+	LinePitch string `xml:"linePitch,attr" json:"linePitch,omitempty"`
+	CharSpace string `xml:"charSpace,attr" json:"charSpace,omitempty"`
+}
+
+type TableMeasure struct {
+	W    string `xml:"w,attr" json:"w,omitempty"`
+	Type string `xml:"type,attr" json:"type,omitempty"`
+}
+
+type RunFonts struct {
+	Hint          string `xml:"hint,attr" json:"hint,omitempty"`
+	ASCII         string `xml:"ascii,attr" json:"ascii,omitempty"`
+	HAnsi         string `xml:"hAnsi,attr" json:"hAnsi,omitempty"`
+	EastAsia      string `xml:"eastAsia,attr" json:"eastAsia,omitempty"`
+	CS            string `xml:"cs,attr" json:"cs,omitempty"`
+	ASCIITheme    string `xml:"asciiTheme,attr" json:"asciiTheme,omitempty"`
+	HAnsiTheme    string `xml:"hAnsiTheme,attr" json:"hAnsiTheme,omitempty"`
+	EastAsiaTheme string `xml:"eastAsiaTheme,attr" json:"eastAsiaTheme,omitempty"`
+	CSTheme       string `xml:"cstheme,attr" json:"cstheme,omitempty"`
+}
+type EqualColumns struct {
+	Count   int     `json:"count"`
+	Space   string  `json:"space"`
+	Width   float64 `json:"width"`
+	Spacing float64 `json:"spacing"`
+}

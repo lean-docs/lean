@@ -421,7 +421,7 @@ func applyDOCXCommand(document *ir.Document, command DocumentCommand) error {
 		if command.At < 0 || command.At > len(*blocks) {
 			return errors.New("invalid insertion position")
 		}
-		var block ir.Block = newEditingParagraph(command.Text)
+		var block ir.Block
 		if command.ID == "table.insert" {
 			if command.Rows < 1 || command.Columns < 1 || command.Rows > 1000 || command.Columns > 1000 || command.Rows*command.Columns > 10000 {
 				return errors.New("invalid table size")
@@ -449,6 +449,12 @@ func applyDOCXCommand(document *ir.Document, command DocumentCommand) error {
 				table.Rows = append(table.Rows, value)
 			}
 			block = table
+		} else {
+			paragraph := newEditingParagraph(command.Text)
+			if err := setEditingParagraphStyle(document, paragraph, command.Style); err != nil {
+				return err
+			}
+			block = paragraph
 		}
 		*blocks = slices.Insert(*blocks, command.At, block)
 		return nil
@@ -522,16 +528,6 @@ func applyDOCXCommand(document *ir.Document, command DocumentCommand) error {
 		if command.ID != "table.row.insert.suggest" && command.ID != "table.row.delete.suggest" && hasPendingChanges([]ir.Block{table}) {
 			return errors.New("resolve tracked changes before changing the table structure")
 		}
-		for _, row := range table.Rows {
-			if row.Change != nil && command.ID != "table.row.insert.suggest" && command.ID != "table.row.delete.suggest" {
-				return errors.New("resolve tracked row changes before changing the table structure")
-			}
-			for _, cell := range row.Cells {
-				if cell.RowSpan > 1 || cell.ColSpan > 1 {
-					return errors.New("structural edits to merged cells need an explicit merge operation")
-				}
-			}
-		}
 		switch command.ID {
 		case "table.row.insert", "table.row.insert.suggest":
 			if len(table.Rows) == 0 {
@@ -541,8 +537,10 @@ func applyDOCXCommand(document *ir.Document, command DocumentCommand) error {
 				return errors.New("invalid table row")
 			}
 			row := ir.TableRow{}
-			for range table.Rows[0].Cells {
-				row.Cells = append(row.Cells, newEditingCell())
+			for _, neighbor := range table.Rows[min(command.At, len(table.Rows)-1)].Cells {
+				cell := newEditingCell()
+				cell.ColSpan = max(1, neighbor.ColSpan)
+				row.Cells = append(row.Cells, cell)
 			}
 			if command.ID == "table.row.insert.suggest" {
 				if command.Change == nil || command.Change.Author == "" {
@@ -553,6 +551,7 @@ func applyDOCXCommand(document *ir.Document, command DocumentCommand) error {
 				change.Type = "insert"
 				row.Change = &change
 			}
+			adjustCrossingMerges(table, command.At, 1)
 			table.Rows = slices.Insert(table.Rows, command.At, row)
 		case "table.row.delete", "table.row.delete.suggest":
 			if command.At < 0 || command.At >= len(table.Rows) || len(table.Rows) == 1 {
@@ -567,35 +566,13 @@ func applyDOCXCommand(document *ir.Document, command DocumentCommand) error {
 				change.Type = "delete"
 				table.Rows[command.At].Change = &change
 			} else {
-				table.Rows = slices.Delete(table.Rows, command.At, command.At+1)
+				deleteTableRow(table, command.At)
 			}
 		case "table.column.insert", "table.column.delete":
 			if len(table.Rows) == 0 {
 				return errors.New("table has no rows")
 			}
-			count := len(table.Rows[0].Cells)
-			if command.At < 0 || command.At > count || command.ID == "table.column.delete" && (command.At == count || count == 1) {
-				return errors.New("invalid table column")
-			}
-			for row := range table.Rows {
-				if len(table.Rows[row].Cells) != count {
-					return errors.New("table rows have different column counts")
-				}
-			}
-			for row := range table.Rows {
-				if command.ID == "table.column.insert" {
-					table.Rows[row].Cells = slices.Insert(table.Rows[row].Cells, command.At, newEditingCell())
-				} else {
-					table.Rows[row].Cells = slices.Delete(table.Rows[row].Cells, command.At, command.At+1)
-				}
-			}
-			if len(table.ColumnWidths) == count {
-				if command.ID == "table.column.insert" {
-					table.ColumnWidths = slices.Insert(table.ColumnWidths, command.At, table.ColumnWidths[max(0, command.At-1)])
-				} else {
-					table.ColumnWidths = slices.Delete(table.ColumnWidths, command.At, command.At+1)
-				}
-			}
+			return editTableColumn(table, command.At, command.ID == "table.column.insert")
 		default:
 			return errors.New("unknown table command")
 		}
@@ -637,24 +614,7 @@ func applyDOCXCommand(document *ir.Document, command DocumentCommand) error {
 		}
 		paragraph.Para = paragraph.Para.Overlay(*command.Paragraph)
 	case "paragraph.style":
-		if command.Style != "" {
-			style, exists := document.Styles.Named[command.Style]
-			if !exists {
-				var known bool
-				style, known = ir.BuiltinStyle(command.Style)
-				if !known {
-					return errors.New("paragraph style does not exist")
-				}
-				if document.Styles.Named == nil {
-					document.Styles.Named = make(map[string]ir.Style)
-				}
-				document.Styles.Named[command.Style] = style
-			}
-			if style.IsChar {
-				return errors.New("the selected style is a character style")
-			}
-		}
-		paragraph.Style = command.Style
+		return setEditingParagraphStyle(document, paragraph, command.Style)
 	case "paragraph.split":
 		before, after, err := splitEditingRuns(paragraph.Runs, command.At)
 		if err != nil {
@@ -939,6 +899,29 @@ func splitEditingRuns(runs []ir.Run, offset int) ([]ir.Run, []ir.Run, error) {
 	}
 	return before, after, nil
 }
+
+func setEditingParagraphStyle(document *ir.Document, paragraph *ir.Paragraph, id string) error {
+	if id != "" {
+		style, exists := document.Styles.Named[id]
+		if !exists {
+			var known bool
+			style, known = ir.BuiltinStyle(id)
+			if !known {
+				return errors.New("paragraph style does not exist")
+			}
+			if document.Styles.Named == nil {
+				document.Styles.Named = make(map[string]ir.Style)
+			}
+			document.Styles.Named[id] = style
+		}
+		if style.IsChar || style.Table != nil {
+			return errors.New("a paragraph style is required")
+		}
+	}
+	paragraph.Style = id
+	return nil
+}
+
 func newEditingParagraph(text string) *ir.Paragraph {
 	return &ir.Paragraph{ID: rand.Text(), Runs: []ir.Run{{Text: text}}}
 }

@@ -7,6 +7,10 @@ import (
 
 func DOCXCommandSchema(id string) map[string]any {
 	fields := map[string][]string{
+		"comment.add":    {"start", "end", "author", "initials", "date", "text"},
+		"comment.reply":  {"comment_id", "author", "initials", "date", "text"},
+		"comment.delete": {"comment_id"}, "comment.resolve": {"comment_id"}, "comment.reopen": {"comment_id"}, "comment.edit": {"comment_id", "text"},
+		"field.insert": {"at", "instruction", "simple", "text", "run"}, "field.update": {"at", "instruction", "text", "run"},
 		"text.format.suggest": {"start", "end", "run"},
 		"text.suggest":        {"start", "end", "text"}, "text.replace": {"start", "end", "text", "run"}, "text.format": {"start", "end", "run"}, "text.link": {"start", "end", "hyperlink"},
 		"change.accept": {"change_id"}, "change.reject": {"change_id"}, "bookmark.set": {"bookmark"}, "bookmark.remove": {"text"}, "footnote.set": {"footnote"}, "footnote.remove": {"at"},

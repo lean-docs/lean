@@ -1,6 +1,7 @@
 package ooxml
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,33 +14,49 @@ type auxiliaryPart struct {
 	value                                     *ir.HeaderFooter
 }
 
+func (state *packageState) collectDrawing(block ir.Block, props *ir.DrawingProperties) {
+	if _, seen := state.drawingIDs[block]; seen {
+		return
+	}
+	if props != nil && (props.ID > 0 || props.ExplicitZeroID) && !state.usedDrawingIDs[props.ID] {
+		state.drawingIDs[block] = props.ID
+		state.usedDrawingIDs[props.ID] = true
+		return
+	}
+	state.drawingIDs[block] = 0
+	state.newDrawings = append(state.newDrawings, block)
+}
+
 func (state *packageState) collectBlocks(blocks []ir.Block) {
 	walkBlocks(blocks, func(block ir.Block) {
-		if block.BlockType() == ir.BlockImage || block.BlockType() == ir.BlockShape {
-			if state.drawingIDs[block] == 0 {
-				state.drawingIDs[block] = len(state.drawingIDs) + 1
-			}
-		}
 		switch value := block.(type) {
+		case *ir.Bookmark:
+			for _, pos := range []*ir.BookmarkPosition{value.Start, value.End} {
+				if pos != nil {
+					state.addHyperlink(pos.Hyperlink)
+				}
+			}
+		case *ir.Shape:
+			state.collectDrawing(value, value.Drawing)
 		case *ir.Image:
+			state.collectDrawing(value, value.Drawing)
 			if state.imageIDs[value] == 0 {
 				state.images = append(state.images, value)
 				state.imageIDs[value] = len(state.images)
 			}
 		case *ir.Paragraph:
 			for _, note := range value.Footnotes {
-				state.notes = append(state.notes, note)
-				state.footnoteIDs[value] = append(state.footnoteIDs[value], len(state.notes))
+				state.addNote(value, note, "footnote")
+			}
+			for _, note := range value.Endnotes {
+				state.addNote(value, note, "endnote")
 			}
 			for _, run := range value.Runs {
 				if run.Watermark != nil && run.Watermark.Image != nil && state.imageIDs[run.Watermark.Image] == 0 {
 					state.images = append(state.images, run.Watermark.Image)
 					state.imageIDs[run.Watermark.Image] = len(state.images)
 				}
-				if run.Hyperlink != nil && run.Hyperlink.URL != "" && state.hyperlinkIDs[run.Hyperlink.URL] == 0 {
-					state.hyperlinks = append(state.hyperlinks, run.Hyperlink.URL)
-					state.hyperlinkIDs[run.Hyperlink.URL] = len(state.hyperlinks)
-				}
+				state.addHyperlink(run.Hyperlink)
 			}
 		}
 	})
@@ -87,4 +104,32 @@ func (state *packageState) hasEvenVariant() bool {
 		}
 	}
 	return false
+}
+
+func (state *packageState) addNote(p *ir.Paragraph, note ir.Footnote, element string) {
+	if element == "endnote" {
+		state.hasEndnotes = true
+	} else {
+		state.hasFootnotes = true
+	}
+	if note.Reference != nil {
+		state.addHyperlink(note.Reference.Hyperlink)
+	}
+	id, err := strconv.Atoi(note.ID)
+	if err != nil || id < 0 {
+		id = 1
+	}
+	for slices.ContainsFunc(state.notes, func(other packageNote) bool { return other.element == element && other.id == id }) {
+		id++
+	}
+	state.noteIDs[p] = append(state.noteIDs[p], len(state.notes)+1)
+	state.notes = append(state.notes, packageNote{Footnote: note, element: element, id: id})
+}
+
+func (state *packageState) addHyperlink(link *ir.Hyperlink) {
+	if link == nil || link.URL == "" || state.hyperlinkIDs[link.URL] != 0 {
+		return
+	}
+	state.hyperlinks = append(state.hyperlinks, link.URL)
+	state.hyperlinkIDs[link.URL] = len(state.hyperlinks)
 }

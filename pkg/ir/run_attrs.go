@@ -160,6 +160,30 @@ func (attrs *RunAttrs) UnmarshalJSON(content []byte) error {
 }
 
 func (base RunAttrs) Overlay(override RunAttrs) RunAttrs {
+	if override.Vanish != nil {
+		base.Vanish = override.Vanish
+	}
+	if override.NoProof != nil {
+		base.NoProof = override.NoProof
+	}
+	if override.WebHidden != nil {
+		base.WebHidden = override.WebHidden
+	}
+	if override.BoldCS != nil {
+		base.BoldCS = override.BoldCS
+	}
+	if override.ItalicCS != nil {
+		base.ItalicCS = override.ItalicCS
+	}
+	if override.SizeCS != "" {
+		base.SizeCS = override.SizeCS
+	}
+	if override.SymbolFonts != nil {
+		base.SymbolFonts = override.SymbolFonts
+	}
+	if override.RTL != nil {
+		base.RTL = override.RTL
+	}
 	if override.BoldSpecified() {
 		base.SetBold(override.Bold)
 	}
@@ -183,6 +207,7 @@ func (base RunAttrs) Overlay(override RunAttrs) RunAttrs {
 	}
 	if override.FontName != "" {
 		base.FontName = override.FontName
+		base.Fonts = override.Fonts
 	}
 	if override.ColorSpecified() {
 		base.SetColor(override.Color)

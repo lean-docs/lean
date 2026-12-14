@@ -244,9 +244,10 @@ func (c *TableCell) UnmarshalJSON(data []byte) error {
 
 // footnoteJSON is the JSON representation of a Footnote with typed blocks.
 type footnoteJSON struct {
-	Offset *int            `json:"offset,omitempty"`
-	ID     string          `json:"id"`
-	Blocks json.RawMessage `json:"blocks"`
+	Reference *Run            `json:"reference,omitempty"`
+	Offset    *int            `json:"offset,omitempty"`
+	ID        string          `json:"id"`
+	Blocks    json.RawMessage `json:"blocks"`
 }
 
 // MarshalJSON implements custom JSON marshaling for Footnote.
@@ -255,7 +256,7 @@ func (f Footnote) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(footnoteJSON{ID: f.ID, Blocks: blocksData, Offset: f.Offset})
+	return json.Marshal(footnoteJSON{Reference: f.Reference, ID: f.ID, Blocks: blocksData, Offset: f.Offset})
 }
 
 // UnmarshalJSON implements custom JSON unmarshaling for Footnote.
@@ -264,6 +265,7 @@ func (f *Footnote) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fj); err != nil {
 		return err
 	}
+	f.Reference = fj.Reference
 	f.ID = fj.ID
 	f.Offset = fj.Offset
 	if fj.Blocks != nil {

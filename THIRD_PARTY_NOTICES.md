@@ -27,3 +27,11 @@ Their sources and authors are recorded in the conformance corpus's SOURCE.md.
 
 The unsafe-attributes fixture comes from bluemonday v1.0.27 under the
 BSD 3-Clause license. Its license is retained beside the Markdown fixtures.
+
+## DOCX round-trip fixtures
+
+The unmodified documents in `testdata/fixtures/ooxml/reference` come from
+Apache POI (Apache 2.0), LibreOffice core (MPL 2.0), mammoth.js (BSD 2-Clause)
+and docx-rs (MIT). [SOURCE.md](testdata/fixtures/ooxml/reference/SOURCE.md)
+lists each upstream file and revision. Each project directory includes its
+license. The POI directory also includes the Apache NOTICE.

@@ -21,7 +21,7 @@ func inspectDocumentStructure(document *ir.Document, report *FidelityReport) {
 		}
 		seen := map[int]bool{}
 		for _, level := range definition.Levels {
-			if level.Level < 0 || level.Level > 8 || seen[level.Level] || level.Format < ir.NumFormatBullet || level.Format > ir.NumFormatUpperRoman || level.Start < 0 {
+			if level.Level < 0 || level.Level > 8 || seen[level.Level] || level.Format < ir.NumFormatBullet || level.Format > ir.NumFormatAiueoFullWidth || level.Start < 0 {
 				report.addUnsupported("invalid-numbering")
 			}
 			seen[level.Level] = true
@@ -91,7 +91,7 @@ func inspectDocumentStructure(document *ir.Document, report *FidelityReport) {
 				units = append(units, '\n')
 			}
 		}
-		for _, note := range paragraph.Footnotes {
+		for _, note := range slices.Concat(paragraph.Footnotes, paragraph.Endnotes) {
 			if note.Offset != nil {
 				position := *note.Offset
 				if position < 0 || position > len(units) || position > 0 && position < len(units) && units[position-1] >= 0xD800 && units[position-1] <= 0xDBFF {
@@ -164,7 +164,7 @@ func walkStructuralBlocks(blocks []ir.Block, visit func(ir.Block)) {
 				}
 			}
 		case *ir.Paragraph:
-			for _, note := range value.Footnotes {
+			for _, note := range slices.Concat(value.Footnotes, value.Endnotes) {
 				walkStructuralBlocks(note.Blocks, visit)
 			}
 		}

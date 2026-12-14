@@ -24,7 +24,9 @@ type xmlShapeProperties struct {
 	Line *xmlShapeLine `xml:"ln"`
 }
 type xmlShapeFill struct {
-	RGB *struct {
+	Scheme xmlValAttr `xml:"schemeClr"`
+	Preset xmlValAttr `xml:"prstClr"`
+	RGB    *struct {
 		Value string `xml:"val,attr"`
 	} `xml:"srgbClr"`
 }
@@ -37,12 +39,17 @@ type xmlTextBox struct {
 	Content string `xml:",innerxml"`
 }
 type xmlTextBody struct {
-	Left    string    `xml:"lIns,attr"`
-	Right   string    `xml:"rIns,attr"`
-	Top     string    `xml:"tIns,attr"`
-	Bottom  string    `xml:"bIns,attr"`
-	Anchor  string    `xml:"anchor,attr"`
-	AutoFit *struct{} `xml:"spAutoFit"`
+	Extra []xml.Attr `xml:",any,attr"`
+	Warp  struct {
+		Preset string `xml:"prst,attr"`
+	} `xml:"prstTxWarp"`
+	NoAutoFit *struct{} `xml:"noAutofit"`
+	Left      string    `xml:"lIns,attr"`
+	Right     string    `xml:"rIns,attr"`
+	Top       string    `xml:"tIns,attr"`
+	Bottom    string    `xml:"bIns,attr"`
+	Anchor    string    `xml:"anchor,attr"`
+	AutoFit   *struct{} `xml:"spAutoFit"`
 }
 
 func shapeColor(fill *xmlShapeFill) *ir.Color {
@@ -64,7 +71,11 @@ func convertShape(drawing xmlDrawing, context *parseCtx) *ir.Shape {
 		return nil
 	}
 	value := container.Graphic.Data.Shape
-	shape := &ir.Shape{ID: context.nextImageID(), Geometry: value.Properties.Geometry.Preset, Anchor: drawingAnchor(drawing, container), TextBox: xmlDrawingBool(value.NonVisual.TextBox), Fill: shapeColor(value.Properties.Fill)}
+	shape := &ir.Shape{Drawing: drawingProperties(container), Alternate: drawing.Alternate, ID: context.nextImageID(), Geometry: value.Properties.Geometry.Preset, Anchor: drawingAnchor(drawing, container), TextBox: xmlDrawingBool(value.NonVisual.TextBox), Fill: shapeColor(value.Properties.Fill)}
+	shape.Fallback = drawing.Fallback
+	if f := value.Properties.Fill; f != nil {
+		shape.FillScheme = f.Scheme.Val
+	}
 	if shape.Geometry == "" {
 		shape.Geometry = "rect"
 	}
@@ -79,12 +90,25 @@ func convertShape(drawing xmlDrawing, context *parseCtx) *ir.Shape {
 		shape.Anchor.FlipVertical = xmlDrawingBool(transform.FlipV)
 	}
 	if line := value.Properties.Line; line != nil && line.NoFill == nil {
+		if line.Fill != nil {
+			shape.StrokePreset = line.Fill.Preset.Val
+		}
 		shape.Stroke = &ir.Border{Style: "single", Width: emuAttr(line.Width)}
 		if color := shapeColor(line.Fill); color != nil {
 			shape.Stroke.Color = *color
 		}
 	}
 	if body := value.Body; body != nil {
+		shape.Warp = body.Warp.Preset
+		shape.NoAutoFit = body.NoAutoFit != nil
+		for _, a := range body.Extra {
+			if a.Name.Space == "" {
+				if shape.BodyOptions == nil {
+					shape.BodyOptions = map[string]string{}
+				}
+				shape.BodyOptions[a.Name.Local] = a.Value
+			}
+		}
 		shape.Padding = ir.Padding{Left: emuAttr(body.Left), Right: emuAttr(body.Right), Top: emuAttr(body.Top), Bottom: emuAttr(body.Bottom)}
 		shape.AutoFit = body.AutoFit != nil
 		shape.VerticalAlignment = body.Anchor

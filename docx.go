@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
-	"io"
 	"math"
 	"slices"
 	"strings"
@@ -36,18 +35,23 @@ func NewDOCX(title string) *ir.Document {
 }
 
 func OpenDOCX(input []byte) (*ir.Document, FidelityReport, error) {
-	report, err := inspectDOCX(input)
-	if err != nil {
-		return nil, report, err
-	}
 	document, err := ooxmlparser.Parse(input)
 	if err != nil {
+		return nil, FidelityReport{Format: "docx"}, err
+	}
+	report, err := inspectDOCX(input, document)
+	if err != nil {
 		return nil, report, err
 	}
+
 	validation := inspectDocument(document)
 	for _, feature := range validation.Unsupported {
 		report.addUnsupported(feature)
 	}
+	if len(report.Unsupported) == 0 {
+		compareDOCX(input, document, &report)
+	}
+	document.UnsupportedDOCX = slices.Clone(report.Unsupported)
 	report.Editable = len(report.Unsupported) == 0
 	slices.Sort(report.Unsupported)
 	return document, report, nil
@@ -72,40 +76,54 @@ func SaveDOCX(document *ir.Document) ([]byte, FidelityReport, error) {
 	return content, report, nil
 }
 
-func inspectDOCX(input []byte) (FidelityReport, error) {
-	report := FidelityReport{Format: "docx", Preserved: []string{"text", "run-formatting", "explicit-run-toggles", "explicit-run-values", "underline-variants", "paragraph-formatting", "explicit-paragraph-values", "explicit-run-colour", "lists", "page-layout", "sections", "headers", "footers", "footnotes", "page-columns", "list-restarts", "bookmarks", "hyperlinks", "tables", "images", "drawing-anchors", "shapes", "text-boxes", "character-styles", "table-styles", "fields", "run-shading", "text-watermarks", "image-watermarks", "tracked-changes"}}
+func preservedDOCXFeatures() []string {
+	return []string{"text", "run-formatting", "explicit-run-toggles", "explicit-run-values", "underline-variants", "paragraph-formatting", "explicit-paragraph-values", "explicit-run-colour", "lists", "page-layout", "sections", "headers", "footers", "footnotes", "endnotes", "rtl", "symbols", "comments", "content-controls", "page-columns", "list-restarts", "bookmarks", "hyperlinks", "tables", "images", "drawing-anchors", "shapes", "text-boxes", "character-styles", "table-styles", "fields", "run-shading", "text-watermarks", "image-watermarks", "tracked-changes"}
+}
+
+func inspectDOCX(input []byte, document *ir.Document) (FidelityReport, error) {
+	report := FidelityReport{Format: "docx", Preserved: preservedDOCXFeatures()}
 	reader, err := zip.NewReader(bytes.NewReader(input), int64(len(input)))
 	if err != nil {
 		return report, err
 	}
 	var auxiliaryXML strings.Builder
+	var features sourceFeatures
 	for _, file := range reader.File {
-		switch {
-		case file.Name == "word/document.xml" || file.Name == "word/styles.xml" || strings.HasPrefix(file.Name, "word/header") || strings.HasPrefix(file.Name, "word/footer") || file.Name == "word/footnotes.xml":
-			stream, openErr := file.Open()
-			if openErr != nil {
-				return report, openErr
+		switch file.Name {
+		case "word/settings.xml", "word/numbering.xml", "word/webSettings.xml", "word/stylesWithEffects.xml", "word/theme/theme1.xml", "word/fontTable.xml":
+			data, e := partBytes(file)
+			if e != nil {
+				return report, e
 			}
-			content, readErr := io.ReadAll(stream)
-			_ = stream.Close()
+			ooxmlexport.RetainDefinition(document, file.Name, data)
+		}
+		switch {
+		case file.Name == "word/document.xml" || file.Name == "word/styles.xml" || strings.HasPrefix(file.Name, "word/header") || strings.HasPrefix(file.Name, "word/footer") || file.Name == "word/footnotes.xml" || file.Name == "word/endnotes.xml" || file.Name == "word/comments.xml":
+			content, readErr := partBytes(file)
 			if readErr != nil {
 				return report, readErr
 			}
+			if file.Name == "word/styles.xml" {
+				ooxmlexport.RetainDefinition(document, file.Name, content)
+			} else {
+				if uris := ignorableNamespaces(content); len(uris) > 0 {
+					if document.IgnorableNamespaces == nil {
+						document.IgnorableNamespaces = map[string][]string{}
+					}
+					document.IgnorableNamespaces[file.Name] = uris
+				}
+			}
+			features.inspect(content, file.Name, &report)
 			inspectUnderlineProperties(content, &report)
 			inspectDrawingFeatures(content, &report)
 			auxiliaryXML.Write(content)
-		case file.Name == "word/comments.xml":
+		case file.Name == "word/commentsExtended.xml" || file.Name == "word/commentsIds.xml" || file.Name == "word/commentsExtensible.xml" || file.Name == "word/people.xml":
+			continue
+		case strings.HasPrefix(file.Name, "word/comments") || file.Name == "word/_rels/comments.xml.rels":
 			report.addUnsupported("comments")
 		}
 	}
-	markers := map[string]string{
-		"<w:sdt": "content-controls",
-	}
-	for marker, feature := range markers {
-		if strings.Contains(auxiliaryXML.String(), marker) {
-			report.addUnsupported(feature)
-		}
-	}
+	features.check(document, &report)
 	inspectTrackedText(auxiliaryXML.String(), &report)
 	report.Editable = len(report.Unsupported) == 0
 	slices.Sort(report.Unsupported)
@@ -113,18 +131,23 @@ func inspectDOCX(input []byte) (FidelityReport, error) {
 }
 
 func inspectDocument(document *ir.Document) FidelityReport {
-	report := FidelityReport{Format: "docx", Editable: document != nil, Preserved: []string{"text", "run-formatting", "explicit-run-toggles", "explicit-run-values", "underline-variants", "paragraph-formatting", "explicit-paragraph-values", "explicit-run-colour", "lists", "page-layout", "sections", "headers", "footers", "footnotes", "page-columns", "list-restarts", "bookmarks", "hyperlinks", "tables", "images", "drawing-anchors", "shapes", "text-boxes", "character-styles", "table-styles", "fields", "run-shading", "text-watermarks", "image-watermarks", "tracked-changes"}}
+	report := FidelityReport{Format: "docx", Editable: document != nil, Preserved: preservedDOCXFeatures()}
 	if document == nil {
 		report.addUnsupported("document")
 		return report
 	}
+	report.Unsupported = slices.Clone(document.UnsupportedDOCX)
 	inspectDocumentStructure(document, &report)
+	validateComments(document, &report)
 	inspectRichContent(document, &report)
 	inspectRunValues(document.Styles.Defaults, &report)
 	for _, style := range document.Styles.Named {
 		inspectRunValues(style.RunAttrs, &report)
 	}
 	for _, section := range document.Sections {
+		if !ooxmlexport.ValidContentControls(section.Blocks) {
+			report.addUnsupported("content-controls")
+		}
 		for _, column := range section.Columns {
 			if column.Width <= 0 || column.Spacing < 0 || !finite(column.Width) || !finite(column.Spacing) {
 				report.addUnsupported("page-columns")
@@ -141,6 +164,9 @@ func inspectDocument(document *ir.Document) FidelityReport {
 					continue
 				}
 				seen[part.Type] = true
+				if !ooxmlexport.ValidContentControls(part.Blocks) {
+					report.addUnsupported("content-controls")
+				}
 				walkDocumentBlocks(part.Blocks, &report)
 			}
 		}
@@ -168,7 +194,7 @@ func walkDocumentBlocks(blocks []ir.Block, report *FidelityReport) {
 				report.addUnsupported("bookmark-ranges")
 			}
 		case *ir.Paragraph:
-			for _, note := range value.Footnotes {
+			for _, note := range slices.Concat(value.Footnotes, value.Endnotes) {
 				walkDocumentBlocks(note.Blocks, report)
 			}
 			for _, run := range value.Runs {

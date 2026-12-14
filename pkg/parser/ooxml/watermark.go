@@ -13,7 +13,11 @@ type xmlLegacyPicture struct {
 	Rectangles []xmlLegacyShape `xml:"rect"`
 }
 type xmlLegacyShape struct {
-	ImageData *struct {
+	ID           string `xml:"id,attr"`
+	ShapeID      string `xml:"spid,attr"`
+	Data         string `xml:"gfxdata,attr"`
+	StrokeWeight string `xml:"strokeweight,attr"`
+	ImageData    *struct {
 		ID    string     `xml:"id,attr"`
 		Title string     `xml:"title,attr"`
 		Extra []xml.Attr `xml:",any,attr"`

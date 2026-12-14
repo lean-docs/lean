@@ -45,6 +45,7 @@ type packageState struct {
 }
 
 var customPart = regexp.MustCompile(`^customXml/(item(Props)?[0-9]+[.]xml|_rels/item[0-9]+[.]xml[.]rels)$`)
+var printerPart = regexp.MustCompile(`^printerSettings/printerSettings[0-9]+[.]bin$`)
 
 func ExportParts(doc *ir.Document) (map[string][]byte, error) {
 	if doc == nil {
@@ -100,7 +101,7 @@ func ExportParts(doc *ir.Document) (map[string][]byte, error) {
 		return nil, err
 	}
 	for name, data := range doc.PrinterSettings {
-		if ok, _ := regexp.MatchString(`^printerSettings/printerSettings[0-9]+[.]bin$`, name); !ok {
+		if !printerPart.MatchString(name) {
 			return nil, errors.New("invalid printer part")
 		}
 		parts["word/"+name] = string(data)

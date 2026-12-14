@@ -135,7 +135,7 @@ func TestTOCCommands(t *testing.T) {
 	require.Contains(t, xml, "PAGEREF _Toc89816785")
 	require.Contains(t, xml, `>2</w:t>`)
 	require.NotNil(t, d.Sections[0].Blocks[0].(*ir.Paragraph).Control)
-	out, d = savedEdit(t, lean.NewDOCX("Title"), lean.DocumentCommand{ID: "paragraph.style", Block: "p1", Style: "Heading1"}, lean.DocumentCommand{ID: "paragraph.insert", At: 0})
+	_, d = savedEdit(t, lean.NewDOCX("Title"), lean.DocumentCommand{ID: "paragraph.style", Block: "p1", Style: "Heading1"}, lean.DocumentCommand{ID: "paragraph.insert", At: 0})
 	out, d = savedEdit(t, d, lean.DocumentCommand{ID: "field.insert", Block: "p1", Instruction: `TOC \o "1-3" \h`})
 	xml = editingPart(t, out, "word/document.xml")
 	require.Contains(t, xml, `w:anchor="_Toc`)

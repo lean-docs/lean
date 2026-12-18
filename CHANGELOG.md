@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.6] - 2026-12-19
+
 ### Fixed
 - HTML pictures keep their image data, width, height, float and alternative text when read, including decimal and CSS pixel sizes, and keep their aspect ratio when only one dimension is given
 - HTML export writes picture floats so exported pictures read back unchanged

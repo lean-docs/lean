@@ -6,5 +6,5 @@ package lean
 
 // Version returns the current semantic version of the lean engine.
 func Version() string {
-	return "0.1.0-alpha.5"
+	return "0.1.0-alpha.6"
 }

@@ -167,6 +167,10 @@ side effects. No test makes network calls.
 | C3.22 | `TestHTMLHorizontalRule` | `<hr>` → bottom border |
 | C3.23 | `TestHTMLEntities` | `&amp;`, `&lt;`, `&nbsp;` decoded |
 | C3.24 | `TestHTMLMalformedGraceful` | Malformed HTML → best-effort IR, no panic |
+| C3.25 | `TestHTMLImageSize` | `<img>` width and height from attributes or CSS pixels, including decimals |
+| C3.26 | `TestHTMLImageSingleDimension` | One `<img>` dimension → other from the image's aspect ratio |
+| C3.27 | `TestHTMLImageFloat` | CSS `float` or `align` → Image Float |
+| C3.28 | `TestHTMLImageSource` | `data:` URI → Image Data and Format |
 
 ---
 
@@ -293,6 +297,7 @@ side effects. No test makes network calls.
 | C10.8 | `TestExportHTMLHyperlink` | `<a href>` |
 | C10.9 | `TestExportHTMLRoundTrip` | Parse → export → re-parse → identical IR |
 | C10.10 | `TestExportHTMLAccessibility` | ARIA roles and lang attribute |
+| C10.11 | `TestExportImageRoundTrip` | Image data, format, size, float and alt survive export → re-parse |
 
 ---
 

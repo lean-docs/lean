@@ -181,6 +181,12 @@ func (e *exporter) writeImage(image *ir.Image) {
 	if image.Height > 0 {
 		e.output.WriteString(` height="` + strconv.FormatFloat(image.Height, 'f', -1, 64) + `"`)
 	}
+	switch image.Float {
+	case ir.FloatLeft:
+		e.output.WriteString(` style="float:left"`)
+	case ir.FloatRight:
+		e.output.WriteString(` style="float:right"`)
+	}
 	e.output.WriteString(">")
 }
 

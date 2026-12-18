@@ -1,6 +1,10 @@
 package html_test
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/png"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -558,6 +562,109 @@ func TestHTMLMalformedGraceful(t *testing.T) {
 					assert.NotNil(t, doc, "if no error, document should not be nil")
 				}
 			})
+		})
+	}
+}
+
+func pngDataURI(t *testing.T, width, height int) (string, []byte) {
+	t.Helper()
+	var buffer bytes.Buffer
+	require.NoError(t, png.Encode(&buffer, image.NewRGBA(image.Rect(0, 0, width, height))))
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buffer.Bytes()), buffer.Bytes()
+}
+
+func parseSingleImage(t *testing.T, input string) *ir.Image {
+	t.Helper()
+	doc, err := html.Parse([]byte(input))
+	require.NoError(t, err)
+	require.Len(t, doc.Sections[0].Blocks, 1)
+	img, ok := doc.Sections[0].Blocks[0].(*ir.Image)
+	require.True(t, ok, "block should be a *ir.Image")
+	return img
+}
+
+// C3.25
+func TestHTMLImageSize(t *testing.T) {
+	source, data := pngDataURI(t, 4, 2)
+	tests := []struct {
+		name   string
+		input  string
+		width  float64
+		height float64
+	}{
+		{"attributes", `<img src="` + source + `" width="454" height="303">`, 454, 303},
+		{"attributes with px", `<img src="` + source + `" width="454px" height="303px">`, 454, 303},
+		{"decimal attributes", `<img src="` + source + `" width="380.239" height="253.5">`, 380.239, 253.5},
+		{"style", `<img src="` + source + `" style="width: 454px; height: 303px">`, 454, 303},
+		{"decimal style", `<img src="` + source + `" style="width:380.239px;height:253.5px">`, 380.239, 253.5},
+		{"style overrides attributes", `<img src="` + source + `" width="100" height="50" style="width:454px;height:303px">`, 454, 303},
+		{"unsupported style units keep attributes", `<img src="` + source + `" width="100" height="50" style="width:50%;height:10em">`, 100, 50},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			img := parseSingleImage(t, `<body>`+test.input+`</body>`)
+			assert.Equal(t, test.width, img.Width)
+			assert.Equal(t, test.height, img.Height)
+			assert.Equal(t, data, img.Data)
+			assert.Equal(t, ir.ImagePNG, img.Format)
+		})
+	}
+}
+
+// C3.26
+func TestHTMLImageSingleDimension(t *testing.T) {
+	source, _ := pngDataURI(t, 4, 2)
+	img := parseSingleImage(t, `<body><img src="`+source+`" width="380.5"></body>`)
+	assert.Equal(t, 380.5, img.Width)
+	assert.Equal(t, 190.25, img.Height)
+
+	img = parseSingleImage(t, `<body><img src="`+source+`" style="height:100px"></body>`)
+	assert.Equal(t, 200.0, img.Width)
+	assert.Equal(t, 100.0, img.Height)
+
+	img = parseSingleImage(t, `<body><img src="photo.png" width="120"></body>`)
+	assert.Equal(t, 120.0, img.Width)
+	assert.Zero(t, img.Height)
+}
+
+// C3.27
+func TestHTMLImageFloat(t *testing.T) {
+	tests := []struct {
+		input string
+		float ir.FloatMode
+	}{
+		{`<img src="a.png" style="float:left">`, ir.FloatLeft},
+		{`<img src="a.png" style="float: right">`, ir.FloatRight},
+		{`<img src="a.png" align="right">`, ir.FloatRight},
+		{`<img src="a.png" align="left" style="float:none">`, ir.FloatNone},
+		{`<img src="a.png">`, ir.FloatNone},
+	}
+	for _, test := range tests {
+		t.Run(test.input, func(t *testing.T) {
+			assert.Equal(t, test.float, parseSingleImage(t, `<body>`+test.input+`</body>`).Float)
+		})
+	}
+}
+
+// C3.28
+func TestHTMLImageSource(t *testing.T) {
+	tests := []struct {
+		source string
+		data   []byte
+		format ir.ImageFormat
+	}{
+		{"data:image/jpeg;base64,/9j/", []byte{0xFF, 0xD8, 0xFF}, ir.ImageJPEG},
+		{"data:image/gif;base64,R0lGODlh", []byte("GIF89a"), ir.ImageGIF},
+		{"data:image/svg+xml,%3Csvg%2F%3E", []byte("<svg/>"), ir.ImageSVG},
+		{"data:text/plain;base64,aGVsbG8=", nil, ir.ImagePNG},
+		{"data:image/png;base64,not base64!", nil, ir.ImagePNG},
+		{"photo.png", nil, ir.ImagePNG},
+	}
+	for _, test := range tests {
+		t.Run(test.source, func(t *testing.T) {
+			img := parseSingleImage(t, `<body><img src="`+test.source+`"></body>`)
+			assert.Equal(t, test.data, img.Data)
+			assert.Equal(t, test.format, img.Format)
 		})
 	}
 }

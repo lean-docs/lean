@@ -2,7 +2,14 @@ package html
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"math"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -214,7 +221,107 @@ func (c *converter) convertInline(node *xhtml.Node, state inlineState) []ir.Run 
 }
 
 func (c *converter) convertImage(node *xhtml.Node) *ir.Image {
-	return &ir.Image{ID: c.nextID("image"), Alt: attribute(node, "alt")}
+	result := &ir.Image{ID: c.nextID("image"), Alt: attribute(node, "alt")}
+	result.Data, result.Format = imageSource(attribute(node, "src"))
+	width, _ := imageLength(attribute(node, "width"), true)
+	height, _ := imageLength(attribute(node, "height"), true)
+	result.Float = imageFloat(attribute(node, "align"))
+	for _, declaration := range strings.Split(attribute(node, "style"), ";") {
+		parts := strings.SplitN(declaration, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		value := strings.TrimSpace(strings.ToLower(parts[1]))
+		switch strings.TrimSpace(strings.ToLower(parts[0])) {
+		case "width":
+			if length, ok := imageLength(value, false); ok {
+				width = length
+			}
+		case "height":
+			if length, ok := imageLength(value, false); ok {
+				height = length
+			}
+		case "float":
+			result.Float = imageFloat(value)
+		}
+	}
+	if width > 0 && height == 0 || width == 0 && height > 0 {
+		if config, _, err := image.DecodeConfig(bytes.NewReader(result.Data)); err == nil && config.Width > 0 && config.Height > 0 {
+			if width > 0 {
+				height = width * float64(config.Height) / float64(config.Width)
+			} else {
+				width = height * float64(config.Width) / float64(config.Height)
+			}
+		}
+	}
+	result.Width, result.Height = width, height
+	return result
+}
+
+// imageLength accepts CSS pixel lengths. HTML size attributes may also omit
+// the unit; CSS lengths other than zero may not.
+func imageLength(value string, attribute bool) (float64, bool) {
+	value = strings.TrimSpace(strings.ToLower(value))
+	number := strings.TrimSuffix(value, "px")
+	if number == value && !attribute && value != "0" {
+		return 0, false
+	}
+	length, err := strconv.ParseFloat(strings.TrimSpace(number), 64)
+	if err != nil || length < 0 || math.IsInf(length, 0) || math.IsNaN(length) {
+		return 0, false
+	}
+	return length, true
+}
+
+func imageFloat(value string) ir.FloatMode {
+	switch strings.TrimSpace(strings.ToLower(value)) {
+	case "left":
+		return ir.FloatLeft
+	case "right":
+		return ir.FloatRight
+	}
+	return ir.FloatNone
+}
+
+func imageSource(source string) ([]byte, ir.ImageFormat) {
+	source = strings.TrimSpace(source)
+	if len(source) < 5 || !strings.EqualFold(source[:5], "data:") {
+		return nil, ir.ImagePNG
+	}
+	header, payload, found := strings.Cut(source[5:], ",")
+	if !found {
+		return nil, ir.ImagePNG
+	}
+	parameters := strings.Split(header, ";")
+	var format ir.ImageFormat
+	switch strings.ToLower(strings.TrimSpace(parameters[0])) {
+	case "image/png":
+		format = ir.ImagePNG
+	case "image/jpeg", "image/jpg":
+		format = ir.ImageJPEG
+	case "image/gif":
+		format = ir.ImageGIF
+	case "image/svg+xml":
+		format = ir.ImageSVG
+	default:
+		return nil, ir.ImagePNG
+	}
+	encoded := false
+	for _, parameter := range parameters[1:] {
+		encoded = encoded || strings.EqualFold(strings.TrimSpace(parameter), "base64")
+	}
+	if encoded {
+		data, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(payload), ""))
+		if err != nil {
+			return nil, ir.ImagePNG
+		}
+		return data, format
+	}
+	data, err := url.PathUnescape(payload)
+	if err != nil {
+		return nil, ir.ImagePNG
+	}
+	return []byte(data), format
 }
 
 func applyInlineStyle(attrs *ir.RunAttrs, style string) {

@@ -152,6 +152,7 @@ Applications still need to isolate previews and control external resources and n
 - [Document editing](docs/document-editing.md): commands, positions, and the CLI
 - [Tracked changes](docs/tracked-changes.md): suggestions, accept and reject, table styles, and watermarks
 - [Explicit run formatting](docs/formatting-overrides.md): on, off, and inherited formatting
+- [HTML images](docs/html-images.md): picture data, size and float in HTML
 - [Architecture](ARCHITECTURE.md): the document model and design decisions
 - [Requirements](SRS.md): requirements and test specification
 - [Benchmarks](BENCHMARKS.md)

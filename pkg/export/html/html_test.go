@@ -1,6 +1,9 @@
 package html_test
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"testing"
 
 	"github.com/lean-docs/lean/pkg/export/html"
@@ -198,6 +201,32 @@ func TestExportRoundTrip(t *testing.T) {
 	assert.Equal(t, "Normal ", paragraph.Runs[0].Text)
 	assert.Equal(t, "bold", paragraph.Runs[1].Text)
 	assert.True(t, paragraph.Runs[1].Attrs.Bold)
+}
+
+// C10.11
+func TestExportImageRoundTrip(t *testing.T) {
+	var buffer bytes.Buffer
+	require.NoError(t, png.Encode(&buffer, image.NewRGBA(image.Rect(0, 0, 3, 2))))
+	images := []*ir.Image{
+		{ID: "image1", Data: buffer.Bytes(), Format: ir.ImagePNG, Width: 454, Height: 303, Alt: "inline"},
+		{ID: "image2", Data: buffer.Bytes(), Format: ir.ImagePNG, Width: 380.239, Height: 253.4927, Float: ir.FloatLeft, Alt: "left"},
+		{ID: "image3", Data: []byte{0xFF, 0xD8, 0xFF}, Format: ir.ImageJPEG, Width: 120.5, Height: 80, Float: ir.FloatRight, Alt: "right"},
+	}
+	doc := ir.NewDocument()
+	doc.Sections[0].Blocks = nil
+	for _, value := range images {
+		doc.Sections[0].Blocks = append(doc.Sections[0].Blocks, value)
+	}
+	out, err := html.Export(doc)
+	require.NoError(t, err)
+	reopened, err := htmlparser.Parse(out)
+	require.NoError(t, err)
+	require.Len(t, reopened.Sections[0].Blocks, len(images))
+	for index, expected := range images {
+		actual, ok := reopened.Sections[0].Blocks[index].(*ir.Image)
+		require.True(t, ok, "block should be a *ir.Image")
+		assert.Equal(t, expected, actual)
+	}
 }
 
 // C10.10

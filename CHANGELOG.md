@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.7] - 2026-12-22
+
+### Fixed
+- DOCX files stay editable when saving only changes the order of margins, borders or other supported formatting properties
+
 ## [0.1.0-alpha.6] - 2026-12-19
 
 ### Fixed

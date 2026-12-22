@@ -26,6 +26,12 @@ A difference makes the document read-only. For example,
 text. Matching names on either side of the slash can indicate an attribute
 change. The report gives the first difference per part.
 
+Saving writes positive cell margins in twips in top, left, bottom, right
+order. A dropped zero margin or changed unit makes the document read-only.
+Logical edges (`start` and `end`) remain distinct from `left` and `right`.
+The comparison accepts reordered logical edges and page borders only when
+export preserves them. The table and section writers currently omit them.
+
 ### Normalization rules
 
 These are the exceptions to exact tree equality. The rules for grouping
@@ -34,6 +40,7 @@ that Word exposes the same number of runs or links to a macro.
 
 | Difference | Comparison and reference |
 | --- | --- |
+| Property order | Compare supported Word properties by name within `tcMar`, `tblCellMar`, `tblBorders`, `tcBorders`, `pBdr`, `pgBorders`, `pPr`, `rPr`, `numPr`, `tblPr`, `trPr`, `tcPr`, `sectPr`, `style`, `tblStylePr`, `lvl` and `lvlOverride`. Save can reorder these properties. Keep duplicate properties, attributes and subtrees. Runs, paragraphs, rows and cells keep their order. |
 | XML serialization | Compare [expanded names](https://www.w3.org/TR/xml-names/) and unordered attributes. Ignore declarations, comments, processing instructions, indentation between elements and `xml:space` spelling. Keep decoded text, including spaces in text and field instructions. Resolve `mc:Ignorable` and `mc:Choice/@Requires` prefixes to namespace URIs. See [XML 1.0 §§2.10 and 3.1](https://www.w3.org/TR/xml/) and [ECMA-376 Part 3](https://ecma-international.org/publications-and-standards/standards/ecma-376/). |
 | Editing and layout metadata | Ignore the Word attributes `rsidR`, `rsidP`, `rsidRPr`, `rsidRDefault`, `rsidDel`, `rsidSect`, `rsidTr`, and paragraph or row [text version IDs](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/b7eeddec-7c50-47fb-88b6-1feec3ed832c). Ignore empty [proofing markers](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.prooferror) and [last rendered page breaks](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.lastrenderedpagebreak). [Revision session IDs](https://c-rex.net/samples/ooxml/e1/Part4/OOXML_P4_DOCX_sectPr_topic_ID0EXOHT.html) are separate from tracked change IDs. |
 | Text and wrappers | Omit attribute-free empty `t`, `r`, `rPr`, `pPr` and `trPr`. Join adjacent text elements with identical attributes, sibling [runs](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document) with identical attributes and complete run properties, and adjacent [hyperlinks](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.hyperlink) with identical attributes and targets. Keep all child content in order. |

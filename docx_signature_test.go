@@ -37,6 +37,10 @@ func TestStoryComparisonDeniesUnmodelledChanges(t *testing.T) {
 		return []byte(`<w:p xmlns:w="` + wordNS + `" xmlns:x="urn:example">` + s + `</w:p>`)
 	}
 	for _, pair := range [][2]string{
+		{`<w:tcMar><w:left/><w:left/></w:tcMar>`, `<w:tcMar><w:left/></w:tcMar>`},
+		{`<w:tcMar><w:start/></w:tcMar>`, `<w:tcMar><w:left/></w:tcMar>`},
+		{`<w:tcMar><x:left/><w:top/></w:tcMar>`, `<w:tcMar><w:top/><x:left/></w:tcMar>`},
+		{`<w:tr><w:tc/><w:tc><w:p/></w:tc></w:tr>`, `<w:tr><w:tc><w:p/></w:tc><w:tc/></w:tr>`},
 		{`<w:r><w:t>A</w:t><x:future/></w:r>`, `<w:r><w:t>A</w:t></w:r>`},
 		{`<w:r><w:t x:future="1">A</w:t></w:r>`, `<w:r><w:t>A</w:t></w:r>`},
 		{`<w:r><w:t>A</w:t></w:r>`, `<w:r><x:t>A</x:t></w:r>`},
@@ -116,6 +120,29 @@ func BenchmarkDOCXComparison(b *testing.B) {
 					b.Fatal(e, r.Unsupported)
 				}
 			}
+		})
+	}
+}
+
+func TestPropertyOrder(t *testing.T) {
+	for _, tc := range []struct{ parent, first, second string }{
+		{"tcMar", "start", "end"}, {"tblCellMar", "bottom", "left"},
+		{"tblBorders", "insideV", "start"}, {"tcBorders", "end", "insideH"},
+		{"pBdr", "between", "left"}, {"pgBorders", "right", "bottom"},
+		{"pPr", "jc", "spacing"}, {"rPr", "i", "b"}, {"numPr", "numId", "ilvl"},
+		{"tblPr", "tblW", "jc"}, {"trPr", "tblHeader", "trHeight"}, {"tcPr", "tcMar", "tcW"},
+		{"sectPr", "pgMar", "pgSz"}, {"style", "name", "basedOn"}, {"tblStylePr", "tcPr", "pPr"},
+		{"lvl", "lvlText", "start"}, {"lvlOverride", "lvl", "startOverride"},
+	} {
+		t.Run(tc.parent, func(t *testing.T) {
+			events := func(a, b string) []structureEvent {
+				raw := `<w:` + tc.parent + ` xmlns:w="` + wordNS + `"><w:` + a + `/><w:` + b + `/></w:` + tc.parent + `>`
+				raw = strings.ReplaceAll(raw, "<w:pPr/>", "<w:pPr><w:keepNext/></w:pPr>")
+				got, err := storyEvents([]byte(raw), nil)
+				require.NoError(t, err)
+				return got
+			}
+			require.Equal(t, events(tc.first, tc.second), events(tc.second, tc.first))
 		})
 	}
 }

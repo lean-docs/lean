@@ -325,6 +325,7 @@ func storyEvents(raw []byte, rels map[string]string) ([]structureEvent, error) {
 			if parent.empty() {
 				continue
 			}
+			parent.orderProperties()
 			outer := stack[len(stack)-1]
 			if parent.name == "hyperlink" && len(outer.children) > 0 {
 				prev := outer.children[len(outer.children)-1]
@@ -341,6 +342,64 @@ func storyEvents(raw []byte, rels map[string]string) ([]structureEvent, error) {
 		child.emit(&events)
 	}
 	return events, nil
+}
+
+var propertyChildren = map[string][]string{
+	"tcMar":       {"top", "start", "left", "bottom", "end", "right"},
+	"tblCellMar":  {"top", "start", "left", "bottom", "end", "right"},
+	"tblBorders":  {"top", "start", "left", "bottom", "end", "right", "insideH", "insideV"},
+	"tcBorders":   {"top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl"},
+	"pBdr":        {"top", "left", "bottom", "right", "between", "bar"},
+	"pgBorders":   {"top", "left", "bottom", "right"},
+	"numPr":       {"ilvl", "numId"},
+	"pPr":         {"pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "pBdr", "shd", "tabs", "bidi", "spacing", "ind", "jc", "outlineLvl", "rPr", "sectPr"},
+	"rPr":         {"rStyle", "rFonts", "b", "bCs", "i", "iCs", "noProof", "vanish", "webHidden", "u", "strike", "smallCaps", "caps", "sz", "szCs", "color", "vertAlign", "highlight", "shd", "spacing", "rtl", "lang", "rPrChange"},
+	"tblPr":       {"tblStyle", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblInd", "tblBorders", "shd", "tblCellMar", "tblLook"},
+	"trPr":        {"ins", "del", "cantSplit", "tblHeader", "trHeight"},
+	"tcPr":        {"tcW", "gridSpan", "vMerge", "tcBorders", "shd", "tcMar", "vAlign"},
+	"sectPr":      {"endnotePr", "type", "pgSz", "pgMar", "pgBorders", "pgNumType", "cols", "formProt", "titlePg", "textDirection", "bidi", "docGrid", "printerSettings"},
+	"style":       {"name", "basedOn", "pPr", "rPr", "tblPr", "tcPr", "tblStylePr"},
+	"tblStylePr":  {"pPr", "rPr", "tcPr"},
+	"lvl":         {"start", "numFmt", "pStyle", "lvlText", "lvlJc", "pPr", "rPr"},
+	"lvlOverride": {"startOverride", "lvl"},
+}
+
+func (n *storyNode) orderProperties() {
+	if len(n.children) < 2 {
+		return
+	}
+	names := propertyChildren[n.name]
+	if names == nil {
+		return
+	}
+	children := n.children
+	if n.name == "sectPr" {
+		count := 0
+		for _, c := range n.children {
+			if c.name != "headerReference" && c.name != "footerReference" {
+				break
+			}
+			count++
+		}
+		slices.SortFunc(n.children[:count], func(a, b *storyNode) int {
+			if a.name != b.name {
+				return strings.Compare(a.name, b.name)
+			}
+			return strings.Compare(a.value, b.value)
+		})
+		children = children[count:]
+	}
+	for _, child := range children {
+		if !slices.Contains(names, child.name) {
+			return
+		}
+	}
+	slices.SortStableFunc(children, func(a, b *storyNode) int {
+		if a.name == "tblStylePr" && b.name == a.name {
+			return strings.Compare(a.value, b.value)
+		}
+		return strings.Compare(a.name, b.name)
+	})
 }
 
 func (n *storyNode) empty() bool {
@@ -445,21 +504,6 @@ func (n *storyNode) emit(events *[]structureEvent) {
 	*events = append(*events, n.structureEvent)
 	if n.name == "#text" {
 		return
-	}
-	if n.name == "sectPr" {
-		count := 0
-		for _, c := range n.children {
-			if c.name != "headerReference" && c.name != "footerReference" {
-				break
-			}
-			count++
-		}
-		slices.SortFunc(n.children[:count], func(a, b *storyNode) int {
-			if a.name != b.name {
-				return strings.Compare(a.name, b.name)
-			}
-			return strings.Compare(a.value, b.value)
-		})
 	}
 	var last *storyNode
 	merged := n.children[:0]

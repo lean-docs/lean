@@ -100,6 +100,7 @@ func (files partReaders) signature() (structure, error) {
 	rels := map[string]map[string]string{}
 	media := map[string]string{}
 	headers := map[string]string{}
+	targets := map[string]map[string]string{}
 	for name, f := range files {
 		if !strings.HasPrefix(name, "word/") || !strings.Contains(name, "/_rels/") || !strings.HasSuffix(name, ".rels") {
 			continue
@@ -149,7 +150,10 @@ func (files partReaders) signature() (structure, error) {
 			}
 			rels[part][item.ID] = key
 			if t == "image" || t == "hyperlink" {
-				result["target:"+key] = []structureEvent{{t, key}}
+				if targets[part] == nil {
+					targets[part] = map[string]string{}
+				}
+				targets[part][item.ID] = key
 			} else {
 				result["relationships"] = append(result["relationships"], structureEvent{t, key})
 			}
@@ -185,6 +189,7 @@ func (files partReaders) signature() (structure, error) {
 		if e != nil {
 			return nil, fmt.Errorf("%s:%w", part, e)
 		}
+		addTargets(result, raw, targets[name])
 		if strings.HasPrefix(part, "header") || strings.HasPrefix(part, "footer") {
 			part = strings.TrimRight(part, "0123456789")
 			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q", events))))
@@ -202,11 +207,37 @@ func (files partReaders) signature() (structure, error) {
 	if err != nil {
 		return nil, fmt.Errorf("document:%w", err)
 	}
+	addTargets(result, main, targets["word/document.xml"])
 	result["document"] = events
 	for _, part := range []string{"header", "footer"} {
 		slices.SortFunc(result[part], func(a, b structureEvent) int { return strings.Compare(a.value, b.value) })
 	}
 	return result, nil
+}
+
+// addTargets records the image and hyperlink relationships a part references.
+// A relationship no element references draws nothing, so dropping it on save
+// is not a difference.
+func addTargets(result structure, raw []byte, targets map[string]string) {
+	if len(targets) == 0 {
+		return
+	}
+	d := xml.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, e := d.Token()
+		if e != nil {
+			return
+		}
+		el, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		for _, a := range el.Attr {
+			if key, ok := targets[a.Value]; ok && a.Name.Space == relNS {
+				result["target:"+key] = []structureEvent{{path.Base(strings.SplitN(key, "|", 2)[0]), key}}
+			}
+		}
+	}
 }
 
 const compatibilityNS = "http://schemas.openxmlformats.org/markup-compatibility/2006"

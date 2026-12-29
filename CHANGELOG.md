@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Documents whose image relationships are not referenced by any element, or whose sections have no page size, open as editable; saving keeps the page size implicit
+
 ## [0.1.0-alpha.6] - 2026-12-19
 
 ### Fixed

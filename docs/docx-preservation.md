@@ -65,6 +65,13 @@ outside `word/`, open and save with the document. Linked images
 (`TargetMode="External"`) are not imported, so a document that uses them
 stays read-only with `roundtrip:relationships:image/`.
 
+An image or hyperlink relationship that no element references draws
+nothing. Saving leaves it out, and the document stays editable.
+
+A section without a page size element opens with Lean's default page size
+and saves without the element while the size stays at that default. Setting
+any other size writes it.
+
 When both page dimensions are zero, export uses Lean's default page size
 of 612 by 792 points. Section properties follow the
 [ECMA-376 section sequence](https://raw.githubusercontent.com/QtExcel/ecma-376-5th/master/ECMA-376/OfficeOpenXML-XMLSchema-Transitional/wml.xsd),

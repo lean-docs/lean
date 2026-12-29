@@ -77,6 +77,36 @@ func TestOpenDOCXResolvesPackageRootTargets(t *testing.T) {
 	}
 }
 
+func TestOpenDOCXIgnoresUnreferencedImagesAndKeepsImplicitPageSize(t *testing.T) {
+	content, err := os.ReadFile("testdata/fixtures/ooxml/python-docx/having-images.docx")
+	require.NoError(t, err)
+	source := rewriteParts(t, content, func(name, s string) string {
+		switch name {
+		case "word/document.xml":
+			return strings.Replace(s, `<w:pgSz w:w="12240" w:h="15840"/>`, "", 1)
+		case "word/_rels/header1.xml.rels":
+			return strings.Replace(s, "</Relationships>", `<Relationship Id="rIdUnused" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../docProps/thumbnail.jpeg"/></Relationships>`, 1)
+		}
+		return s
+	})
+	require.NotContains(t, editingPart(t, source, "word/document.xml"), "<w:pgSz")
+	document, report, err := lean.OpenDOCX(source)
+	require.NoError(t, err)
+	require.True(t, report.Editable, report.Unsupported)
+	out, report, err := lean.SaveDOCX(document)
+	require.NoError(t, err)
+	require.True(t, report.Editable, report.Unsupported)
+	assert.NotContains(t, editingPart(t, out, "word/document.xml"), "<w:pgSz")
+	_, report, err = lean.OpenDOCX(out)
+	require.NoError(t, err)
+	assert.True(t, report.Editable, report.Unsupported)
+
+	document.Sections[0].Properties.Width, document.Sections[0].Properties.Height = 595.3, 841.9
+	out, _, err = lean.SaveDOCX(document)
+	require.NoError(t, err)
+	assert.Contains(t, editingPart(t, out, "word/document.xml"), `<w:pgSz w:w="11906" w:h="16838"/>`)
+}
+
 func TestSaveDOCXRoundTripsSupportedDocument(t *testing.T) {
 	document := ir.NewDocument()
 	document.Sections[0].Blocks = []ir.Block{

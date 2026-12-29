@@ -22,7 +22,7 @@ func rewriteParts(t testing.TB, data []byte, replace func(string, string) string
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
 	for _, f := range z.File {
-		if !strings.HasSuffix(f.Name, ".xml") {
+		if !strings.HasSuffix(f.Name, ".xml") && !strings.HasSuffix(f.Name, ".rels") {
 			require.NoError(t, w.Copy(f))
 			continue
 		}

@@ -1,7 +1,10 @@
 package lean_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"os"
+	"strings"
 	"testing"
 
 	lean "github.com/lean-docs/lean"
@@ -38,6 +41,40 @@ func TestOpenDOCXPreservesImageAndSupportedAuxiliaryParts(t *testing.T) {
 	assert.NotContains(t, report.Unsupported, "headers")
 	assert.NotContains(t, report.Unsupported, "footnotes")
 	assert.True(t, documentHasImage(document))
+}
+
+func TestOpenDOCXResolvesPackageRootTargets(t *testing.T) {
+	content, err := os.ReadFile("testdata/fixtures/ooxml/python-docx/having-images.docx")
+	require.NoError(t, err)
+	rooted := rewriteParts(t, content, func(name, s string) string {
+		if !strings.HasPrefix(name, "word/_rels/") {
+			return s
+		}
+		return strings.ReplaceAll(s, `relationships/image" Target="`, `relationships/image" Target="/word/`)
+	})
+	require.Contains(t, editingPart(t, rooted, "word/_rels/header1.xml.rels"), `Target="/word/media/image3.png"`)
+	var saved [][]byte
+	for _, data := range [][]byte{content, rooted} {
+		document, report, err := lean.OpenDOCX(data)
+		require.NoError(t, err)
+		require.True(t, report.Editable, report.Unsupported)
+		out, _, err := lean.SaveDOCX(document)
+		require.NoError(t, err)
+		saved = append(saved, out)
+	}
+	media := map[string]bool{}
+	original, err := zip.NewReader(bytes.NewReader(saved[0]), int64(len(saved[0])))
+	require.NoError(t, err)
+	for _, file := range original.File {
+		part := editingPart(t, saved[1], file.Name)
+		require.Equal(t, editingPart(t, saved[0], file.Name), part, file.Name)
+		if strings.HasPrefix(file.Name, "word/media/") {
+			media[part] = true
+		}
+	}
+	for _, name := range []string{"word/media/image1.png", "word/media/image2.png", "word/media/image3.png"} {
+		require.True(t, media[editingPart(t, content, name)], name)
+	}
 }
 
 func TestSaveDOCXRoundTripsSupportedDocument(t *testing.T) {

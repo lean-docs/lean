@@ -59,6 +59,12 @@ inside cell borders. Section properties retain page number starts and
 formats, paper codes, equal column spacing, grid, form protection and text
 direction. The engine does not paginate or render a visibility preview.
 
+A relationship target that starts with `/` resolves from the package root.
+Images, headers and footers addressed this way, including images stored
+outside `word/`, open and save with the document. Linked images
+(`TargetMode="External"`) are not imported, so a document that uses them
+stays read-only with `roundtrip:relationships:image/`.
+
 When both page dimensions are zero, export uses Lean's default page size
 of 612 by 792 points. Section properties follow the
 [ECMA-376 section sequence](https://raw.githubusercontent.com/QtExcel/ecma-376-5th/master/ECMA-376/OfficeOpenXML-XMLSchema-Transitional/wml.xsd),

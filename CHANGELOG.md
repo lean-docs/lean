@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.7] - 2026-12-29
+
 ### Fixed
+- DOCX files stay editable when saving only changes the order of margins, borders or other supported formatting properties
+- Images, headers and footers whose relationship targets start at the package root open and save with the document
 - Documents whose image relationships are not referenced by any element, or whose sections have no page size, open as editable; saving keeps the page size implicit
 
 ## [0.1.0-alpha.6] - 2026-12-19

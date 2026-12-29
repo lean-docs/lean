@@ -878,6 +878,7 @@ func applySectionProps(section *ir.Section, properties *xmlSectionProps, context
 	if properties.Break != nil {
 		section.Break = properties.Break.Val
 	}
+	section.Properties.ImplicitSize = properties.Size == nil
 	if properties.Size != nil {
 		section.Properties.PaperCode = properties.Size.Code
 		section.Properties.Orientation = ir.Portrait

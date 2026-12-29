@@ -22,7 +22,7 @@ func rewriteParts(t testing.TB, data []byte, replace func(string, string) string
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
 	for _, f := range z.File {
-		if !strings.HasSuffix(f.Name, ".xml") {
+		if !strings.HasSuffix(f.Name, ".xml") && !strings.HasSuffix(f.Name, ".rels") {
 			require.NoError(t, w.Copy(f))
 			continue
 		}
@@ -341,4 +341,30 @@ func TestDOCXAddToRetainedDefinitions(t *testing.T) {
 	require.Equal(t, strings.Count(original, "<w:num ")+1, strings.Count(updated, "<w:num "))
 	_, err := lean.ApplyDOCXCommands(after, []lean.DocumentCommand{{ID: "style.set", StyleDefinition: &ir.Style{ID: "a", Name: "Replacement"}}})
 	require.ErrorIs(t, err, lean.ErrUnsupportedDocument)
+}
+
+func TestCellMarginOrder(t *testing.T) {
+	const margins = `<w:top w:w="20" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:left w:w="60" w:type="dxa"/><w:right w:w="80" w:type="dxa"/>`
+	for _, tc := range []struct {
+		name, edges string
+		editable    bool
+	}{
+		{"reordered", margins, true},
+		{"dropped zero width", strings.Replace(margins, `w:w="40"`, `w:w="0"`, 1), false},
+		{"changed unit", strings.Replace(margins, "dxa", "pct", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `<w:tbl><w:tr><w:tc><w:tcPr><w:tcMar>` + tc.edges + `</w:tcMar></w:tcPr><w:p>` + textRun + `</w:p></w:tc></w:tr></w:tbl>`
+			doc, report, err := lean.OpenDOCX(storyFixture(t, body))
+			require.NoError(t, err)
+			require.Equal(t, tc.editable, report.Editable, report.Unsupported)
+			if !tc.editable {
+				require.Contains(t, strings.Join(report.Unsupported, ","), "roundtrip:document:")
+				return
+			}
+			saved, _, err := lean.SaveDOCX(doc)
+			require.NoError(t, err)
+			require.Contains(t, editingPart(t, saved, "word/document.xml"), `<w:tcMar><w:top w:w="20" w:type="dxa"/><w:left w:w="60" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar>`)
+		})
+	}
 }

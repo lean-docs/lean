@@ -247,7 +247,7 @@ func readRelationships(reader *zip.Reader) (map[string]imageResource, map[string
 			continue
 		}
 		if strings.HasSuffix(relationship.Type, "/header") || strings.HasSuffix(relationship.Type, "/footer") {
-			target := path.Clean(path.Join("word", relationship.Target))
+			target := relationshipTarget("word/document.xml", relationship.Target)
 			data, readErr := readOptionalEntry(reader, target)
 			if readErr != nil {
 				return nil, nil, nil, nil, readErr
@@ -269,10 +269,10 @@ func readRelationships(reader *zip.Reader) (map[string]imageResource, map[string
 			destination[relationship.ID] = value
 			continue
 		}
-		if !strings.HasSuffix(relationship.Type, "/image") {
+		if !strings.HasSuffix(relationship.Type, "/image") || relationship.TargetMode == "External" {
 			continue
 		}
-		target := path.Clean(path.Join("word", relationship.Target))
+		target := relationshipTarget("word/document.xml", relationship.Target)
 		data, readErr := readOptionalEntry(reader, target)
 		if readErr != nil {
 			return nil, nil, nil, nil, readErr
@@ -283,6 +283,13 @@ func readRelationships(reader *zip.Reader) (map[string]imageResource, map[string
 		images[relationship.ID] = imageResource{Data: data, Format: imageFormat(target)}
 	}
 	return images, hyperlinks, headers, footers, nil
+}
+
+func relationshipTarget(source, target string) string {
+	if strings.HasPrefix(target, "/") {
+		return path.Clean(target[1:])
+	}
+	return path.Clean(path.Join(path.Dir(source), target))
 }
 
 func imageFormat(name string) ir.ImageFormat {
@@ -378,7 +385,7 @@ func readPartResources(reader *zip.Reader, part string) (map[string]imageResourc
 		if !strings.HasSuffix(relationship.Type, "/image") || relationship.TargetMode == "External" {
 			continue
 		}
-		target := path.Clean(path.Join(path.Dir(part), relationship.Target))
+		target := relationshipTarget(part, relationship.Target)
 		data, err := readOptionalEntry(reader, target)
 		if err != nil {
 			return nil, nil, err

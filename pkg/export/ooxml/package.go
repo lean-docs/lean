@@ -821,15 +821,18 @@ func writeSectionProperties(output *strings.Builder, section ir.Section, referen
 		output.WriteString(`<w:type w:val="` + escape(section.Break) + `"/>`)
 	}
 	properties := section.Properties
+	defaults := ir.NewDocument().Sections[0].Properties
 	if properties.Width == 0 && properties.Height == 0 {
-		defaults := ir.NewDocument().Sections[0].Properties
 		properties.Width, properties.Height = defaults.Width, defaults.Height
 	}
-	orientation := wordAttrs("code", properties.PaperCode)
-	if properties.Orientation == ir.Landscape {
-		orientation += ` w:orient="landscape"`
+	implicit := properties.ImplicitSize && properties.Width == defaults.Width && properties.Height == defaults.Height && properties.PaperCode == "" && properties.Orientation != ir.Landscape
+	if !implicit {
+		orientation := wordAttrs("code", properties.PaperCode)
+		if properties.Orientation == ir.Landscape {
+			orientation += ` w:orient="landscape"`
+		}
+		output.WriteString(`<w:pgSz w:w="` + twips(properties.Width) + `" w:h="` + twips(properties.Height) + `"` + orientation + `/>`)
 	}
-	output.WriteString(`<w:pgSz w:w="` + twips(properties.Width) + `" w:h="` + twips(properties.Height) + `"` + orientation + `/>`)
 	distances := ` w:gutter="` + twips(properties.Gutter) + `"`
 	if properties.HeaderDistance != nil {
 		distances += ` w:header="` + twips(*properties.HeaderDistance) + `"`

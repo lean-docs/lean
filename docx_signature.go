@@ -100,6 +100,7 @@ func (files partReaders) signature() (structure, error) {
 	rels := map[string]map[string]string{}
 	media := map[string]string{}
 	headers := map[string]string{}
+	targets := map[string]map[string]string{}
 	for name, f := range files {
 		if !strings.HasPrefix(name, "word/") || !strings.Contains(name, "/_rels/") || !strings.HasSuffix(name, ".rels") {
 			continue
@@ -149,7 +150,10 @@ func (files partReaders) signature() (structure, error) {
 			}
 			rels[part][item.ID] = key
 			if t == "image" || t == "hyperlink" {
-				result["target:"+key] = []structureEvent{{t, key}}
+				if targets[part] == nil {
+					targets[part] = map[string]string{}
+				}
+				targets[part][item.ID] = key
 			} else {
 				result["relationships"] = append(result["relationships"], structureEvent{t, key})
 			}
@@ -185,6 +189,7 @@ func (files partReaders) signature() (structure, error) {
 		if e != nil {
 			return nil, fmt.Errorf("%s:%w", part, e)
 		}
+		addTargets(result, raw, targets[name])
 		if strings.HasPrefix(part, "header") || strings.HasPrefix(part, "footer") {
 			part = strings.TrimRight(part, "0123456789")
 			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q", events))))
@@ -202,11 +207,37 @@ func (files partReaders) signature() (structure, error) {
 	if err != nil {
 		return nil, fmt.Errorf("document:%w", err)
 	}
+	addTargets(result, main, targets["word/document.xml"])
 	result["document"] = events
 	for _, part := range []string{"header", "footer"} {
 		slices.SortFunc(result[part], func(a, b structureEvent) int { return strings.Compare(a.value, b.value) })
 	}
 	return result, nil
+}
+
+// addTargets records the image and hyperlink relationships a part references.
+// A relationship no element references draws nothing, so dropping it on save
+// is not a difference.
+func addTargets(result structure, raw []byte, targets map[string]string) {
+	if len(targets) == 0 {
+		return
+	}
+	d := xml.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, e := d.Token()
+		if e != nil {
+			return
+		}
+		el, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		for _, a := range el.Attr {
+			if key, ok := targets[a.Value]; ok && a.Name.Space == relNS {
+				result["target:"+key] = []structureEvent{{path.Base(strings.SplitN(key, "|", 2)[0]), key}}
+			}
+		}
+	}
 }
 
 const compatibilityNS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -325,6 +356,7 @@ func storyEvents(raw []byte, rels map[string]string) ([]structureEvent, error) {
 			if parent.empty() {
 				continue
 			}
+			parent.orderProperties()
 			outer := stack[len(stack)-1]
 			if parent.name == "hyperlink" && len(outer.children) > 0 {
 				prev := outer.children[len(outer.children)-1]
@@ -341,6 +373,64 @@ func storyEvents(raw []byte, rels map[string]string) ([]structureEvent, error) {
 		child.emit(&events)
 	}
 	return events, nil
+}
+
+var propertyChildren = map[string][]string{
+	"tcMar":       {"top", "start", "left", "bottom", "end", "right"},
+	"tblCellMar":  {"top", "start", "left", "bottom", "end", "right"},
+	"tblBorders":  {"top", "start", "left", "bottom", "end", "right", "insideH", "insideV"},
+	"tcBorders":   {"top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl"},
+	"pBdr":        {"top", "left", "bottom", "right", "between", "bar"},
+	"pgBorders":   {"top", "left", "bottom", "right"},
+	"numPr":       {"ilvl", "numId"},
+	"pPr":         {"pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "pBdr", "shd", "tabs", "bidi", "spacing", "ind", "jc", "outlineLvl", "rPr", "sectPr"},
+	"rPr":         {"rStyle", "rFonts", "b", "bCs", "i", "iCs", "noProof", "vanish", "webHidden", "u", "strike", "smallCaps", "caps", "sz", "szCs", "color", "vertAlign", "highlight", "shd", "spacing", "rtl", "lang", "rPrChange"},
+	"tblPr":       {"tblStyle", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblInd", "tblBorders", "shd", "tblCellMar", "tblLook"},
+	"trPr":        {"ins", "del", "cantSplit", "tblHeader", "trHeight"},
+	"tcPr":        {"tcW", "gridSpan", "vMerge", "tcBorders", "shd", "tcMar", "vAlign"},
+	"sectPr":      {"endnotePr", "type", "pgSz", "pgMar", "pgBorders", "pgNumType", "cols", "formProt", "titlePg", "textDirection", "bidi", "docGrid", "printerSettings"},
+	"style":       {"name", "basedOn", "pPr", "rPr", "tblPr", "tcPr", "tblStylePr"},
+	"tblStylePr":  {"pPr", "rPr", "tcPr"},
+	"lvl":         {"start", "numFmt", "pStyle", "lvlText", "lvlJc", "pPr", "rPr"},
+	"lvlOverride": {"startOverride", "lvl"},
+}
+
+func (n *storyNode) orderProperties() {
+	if len(n.children) < 2 {
+		return
+	}
+	names := propertyChildren[n.name]
+	if names == nil {
+		return
+	}
+	children := n.children
+	if n.name == "sectPr" {
+		count := 0
+		for _, c := range n.children {
+			if c.name != "headerReference" && c.name != "footerReference" {
+				break
+			}
+			count++
+		}
+		slices.SortFunc(n.children[:count], func(a, b *storyNode) int {
+			if a.name != b.name {
+				return strings.Compare(a.name, b.name)
+			}
+			return strings.Compare(a.value, b.value)
+		})
+		children = children[count:]
+	}
+	for _, child := range children {
+		if !slices.Contains(names, child.name) {
+			return
+		}
+	}
+	slices.SortStableFunc(children, func(a, b *storyNode) int {
+		if a.name == "tblStylePr" && b.name == a.name {
+			return strings.Compare(a.value, b.value)
+		}
+		return strings.Compare(a.name, b.name)
+	})
 }
 
 func (n *storyNode) empty() bool {
@@ -445,21 +535,6 @@ func (n *storyNode) emit(events *[]structureEvent) {
 	*events = append(*events, n.structureEvent)
 	if n.name == "#text" {
 		return
-	}
-	if n.name == "sectPr" {
-		count := 0
-		for _, c := range n.children {
-			if c.name != "headerReference" && c.name != "footerReference" {
-				break
-			}
-			count++
-		}
-		slices.SortFunc(n.children[:count], func(a, b *storyNode) int {
-			if a.name != b.name {
-				return strings.Compare(a.name, b.name)
-			}
-			return strings.Compare(a.value, b.value)
-		})
 	}
 	var last *storyNode
 	merged := n.children[:0]

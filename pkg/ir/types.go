@@ -302,6 +302,10 @@ type PageProperties struct {
 	MarginLeft         float64       `json:"margin_left"`
 	MarginRight        float64       `json:"margin_right"`
 	Orientation        Orientation   `json:"orientation"`
+	// ImplicitSize records a source section without a page size element. Width
+	// and Height then hold the default size, and the writer leaves the element
+	// out while they still do.
+	ImplicitSize bool `json:"implicit_size,omitempty"`
 }
 
 // HeaderFooter represents header or footer content.
